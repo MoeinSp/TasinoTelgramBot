@@ -185,6 +185,12 @@ DATABASES = {
 for db in DATABASES.values():
     db.setdefault('OPTIONS', {})
     db['OPTIONS']['connect_timeout'] = 10
+    db['OPTIONS']['keepalives'] = 1
+    db['OPTIONS']['keepalives_idle'] = 30
+    db['OPTIONS']['keepalives_interval'] = 10
+    db['OPTIONS']['keepalives_count'] = 5
+    db['CONN_HEALTH_CHECKS'] = True
+    db['CONN_MAX_AGE'] = 60
 
 
 

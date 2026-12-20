@@ -73,10 +73,15 @@ async def _do_flush_tracks() -> None:
     if not snapshot:
         return
     try:
+        from django.db import close_old_connections
+        await sync_to_async(close_old_connections)()
         leveled = await _flush_track_db(snapshot)
     except Exception:
         logger.exception("flush message track failed")
         return
+    finally:
+        from django.db import close_old_connections
+        await sync_to_async(close_old_connections)()
 
     for chat_id, user_id, level, bot, name in leveled:
         if chat_id not in cache.SPEAKER_ON or not bot:
@@ -322,3 +327,19 @@ class PrivateUserSyncMiddleware(BaseMiddleware):
                 cache.PV_USER_SYNCED[user.id] = now + cache.PV_USER_SYNC_TTL
 
         return await handler(event, data)
+
+
+class DjangoConnectionMiddleware(BaseMiddleware):
+    """اتصال‌های کهنه‌ی دیتابیس را قبل و بعد از هر آپدیت می‌بندد تا خطای «connection already closed» پیش نیاید."""
+    async def __call__(
+        self,
+        handler: Callable[[Any, Dict[str, Any]], Awaitable[Any]],
+        event: Any,
+        data: Dict[str, Any],
+    ) -> Any:
+        from django.db import close_old_connections
+        await sync_to_async(close_old_connections)()
+        try:
+            return await handler(event, data)
+        finally:
+            await sync_to_async(close_old_connections)()

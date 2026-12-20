@@ -17,10 +17,14 @@ from bot.middleware import (
     MessageTrackingMiddleware, RequiredJoinMiddleware,
     PrivateUserSyncMiddleware, GlobalBotOffMiddleware,
     GroupRequiredJoinMiddleware, MuteEnforcementMiddleware,
+    DjangoConnectionMiddleware,
 )
 
 
 def setup_routers(dp: Dispatcher):
+    # بستن اتصال‌های کهنه‌ی دیتابیس دورِ هر آپدیت (رفع «connection already closed»)
+    dp.update.outer_middleware(DjangoConnectionMiddleware())
+
     # outer middleware: دقیقاً یک بار به ازای هر پیام اجرا می‌شه
     # (inner middleware با skip() در روتر فیلتر، دو بار اجرا می‌شد و آمار دوبرابر ثبت می‌شد)
     dp.message.outer_middleware(MuteEnforcementMiddleware())
