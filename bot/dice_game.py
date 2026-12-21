@@ -146,6 +146,108 @@ def delete_game(chat_id):
     WAITING_ROUNDS.pop(chat_id, None)
 
 
+# ─── «مسابقه‌ام چرا دیگر نیست؟» (پورت روبیکا) ───────────────────────────────
+# مسابقه‌ای که مهلتش تمام شود بی‌صدا پاک می‌شد و «تاس» بعدیِ بازیکن یک تاس سرگرمی می‌شد.
+# حالا یک نشانه تا RECENT_EXTRA_TTL ثانیه می‌ماند و به هر بازیکن یک بار گفته می‌شود چه شد.
+RECENT_EXTRA_TTL = 1800
+_RECENT_EXPIRED: dict = {}
+
+
+def _note_expired(chat_id, game: dict, stage: str | None = None) -> None:
+    import time
+    try:
+        status = game.get("status")
+        if status not in ("waiting", "playing"):
+            return
+        players = {int(p) for p in (game.get("players") or [])}
+        if not players:
+            return
+        if stage is None:
+            stage = "playing" if status == "playing" else ("rounds" if game.get("awaiting_rounds") else "lobby")
+        if len(_RECENT_EXPIRED) > 5000:
+            _RECENT_EXPIRED.clear()
+        _RECENT_EXPIRED[chat_id] = {
+            "players": players, "stage": stage, "at": time.time(),
+            "has_bet": bool(_game_has_money_bet(game)), "kind": game.get("kind") or "dice",
+        }
+    except Exception:
+        pass
+
+
+def take_expired_game_notice(chat_id, user_id) -> str | None:
+    """فقط وقتی مسابقه‌ی فعالی نیست؛ برای هر بازیکن یک بار متنِ توضیح، وگرنه None."""
+    import time
+    rec = _RECENT_EXPIRED.get(chat_id)
+    if not rec:
+        return None
+    if time.time() - rec["at"] > RECENT_EXTRA_TTL:
+        _RECENT_EXPIRED.pop(chat_id, None)
+        return None
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    if uid not in rec["players"]:
+        return None
+    rec["players"].discard(uid)
+    if not rec["players"]:
+        _RECENT_EXPIRED.pop(chat_id, None)
+    stage = rec["stage"]
+    if stage == "rounds":
+        why = f"برنده‌ی تاس تعیین در مهلت {WAITING_TTL // 60} دقیقه تعداد راند را انتخاب نکرد"
+    elif stage == "playing":
+        why = f"{PLAYING_TTL // 60} دقیقه کسی پرتاب نکرد و مسابقه ناتمام ماند"
+    else:
+        why = f"ثبت‌نام در مهلت {GAME_TTL // 60} دقیقه کامل نشد"
+    money = " مبلغی از کسی کسر نشده است." if rec.get("has_bet") else ""
+    return (f"⏱ مسابقه‌ای که در آن بودید بسته شد، چون {why}.{money}\n"
+            "برای مسابقه‌ی جدید دوباره «شروع …» بزنید.")
+
+
+def _forget_expired(chat_id) -> None:
+    _RECENT_EXPIRED.pop(chat_id, None)
+
+
+# ─── سقفِ جواب‌های «رد» وسطِ مسابقه (پورت روبیکا) ──────────────────────────────
+# «نوبت بازیکن دیگر است» / «توی این بازی نیستی» / «منتظر بمان…» برای هر پیامِ اسپم یک
+# جواب می‌فرستاد؛ گروه فلود می‌شد و پیام‌های خودِ مسابقه پشتشان گیر می‌کرد.
+_NOTICE_PER_USER_SEC = 20.0
+_NOTICE_CHAT_WINDOW_SEC = 10.0
+_NOTICE_CHAT_MAX = 3
+_notice_user_at: dict = {}
+_notice_chat_hits: dict = {}
+
+
+def game_notice_allowed(chat_id, user_id) -> bool:
+    import time
+    now = time.monotonic()
+    key = (chat_id, user_id)
+    if now - _notice_user_at.get(key, -1e9) < _NOTICE_PER_USER_SEC:
+        return False
+    hits = [t for t in _notice_chat_hits.get(chat_id, ()) if now - t < _NOTICE_CHAT_WINDOW_SEC]
+    if len(hits) >= _NOTICE_CHAT_MAX:
+        _notice_chat_hits[chat_id] = hits
+        return False
+    hits.append(now)
+    _notice_chat_hits[chat_id] = hits
+    _notice_user_at[key] = now
+    if len(_notice_user_at) > 20_000:
+        for k in [k for k, t in _notice_user_at.items() if now - t > _NOTICE_PER_USER_SEC]:
+            _notice_user_at.pop(k, None)
+        for k in [k for k, v in _notice_chat_hits.items() if not v or now - v[-1] > _NOTICE_CHAT_WINDOW_SEC]:
+            _notice_chat_hits.pop(k, None)
+    return True
+
+
+async def _game_notice(bot, chat_id, user_id, text: str, message_id) -> None:
+    if not game_notice_allowed(chat_id, user_id):
+        return
+    try:
+        await bot.send_message(chat_id=chat_id, text=text, reply_to_message_id=message_id)
+    except Exception:
+        pass
+
+
 def has_active_game(chat_id) -> bool:
     import time
     game = ACTIVE_GAMES.get(chat_id)
@@ -158,10 +260,12 @@ def has_active_game(chat_id) -> bool:
         return False
     expires_at = game.get("expires_at")
     if expires_at and time.time() > expires_at:
+        _note_expired(chat_id, game)
         finish_game_cleanup(chat_id)
         return False
     if game.get("status") == "waiting" and game.get("awaiting_rounds"):
         if chat_id not in WAITING_ROUNDS:
+            _note_expired(chat_id, game, "rounds")
             finish_game_cleanup(chat_id)
             return False
     return True
@@ -287,7 +391,8 @@ def _pv_blocks_group_play(user_id) -> str | None:
 
 
 def create_game(chat_id, total_players, bet_amount=0, fee_percent=0, has_bet=False,
-                bet_mode: str = BET_MODE_FIXED, starter_admin_id: int | None = None):
+                bet_mode: str = BET_MODE_FIXED, starter_admin_id: int | None = None,
+                kind: str = "dice"):
     import time
     with _game_lock(chat_id):
         cur = ACTIVE_GAMES.get(chat_id)
@@ -315,6 +420,7 @@ def create_game(chat_id, total_players, bet_amount=0, fee_percent=0, has_bet=Fal
             "turn": None,
             "players_rolls": {},
             "expires_at": time.time() + GAME_TTL,
+            "kind": kind or "dice",
         }
         ACTIVE_GAMES[chat_id] = game
         return game
@@ -482,6 +588,13 @@ def release_roll_slots(chat_id, user_id, dice_count):
         return True
 
 
+def _clamp_total(game: dict, n: int, t: int) -> int:
+    """مجموعِ n پرتاب در بازه‌ی مجازِ همان بازی (تاس [n,6n]؛ پنالتی [0,n]؛ دارت [0,100n] …)."""
+    from bot import game_kinds as _gk
+    k = _gk.get(_gk.kind_of_game(game))
+    return max(k.min_points * n, min(k.max_points * n, t))
+
+
 def save_roll_result(chat_id, user_id, dice_count, total, *, slots_claimed: bool = False):
     game = get_game(chat_id)
     if not game or game.get("status") != "playing":
@@ -498,8 +611,7 @@ def save_roll_result(chat_id, user_id, dice_count, total, *, slots_claimed: bool
                 return False, 0, remaining_before
 
             n = max(1, int(dice_count or 1))
-            t = int(total or 0)
-            t = max(n, min(6 * n, t))
+            t = _clamp_total(game, n, int(total or 0))
 
             progress[user_id]["total"] += t
             progress[user_id]["remaining"] -= dice_count
@@ -508,8 +620,7 @@ def save_roll_result(chat_id, user_id, dice_count, total, *, slots_claimed: bool
                 progress[user_id]["actions_left"] = max(0, progress[user_id]["actions_left"] - 1)
         else:
             n = max(1, int(dice_count or 1))
-            t = int(total or 0)
-            t = max(n, min(6 * n, t))
+            t = _clamp_total(game, n, int(total or 0))
             progress[user_id]["total"] += t
         remaining = progress[user_id]["remaining"]
         current_total = progress[user_id]["total"]
@@ -549,6 +660,10 @@ async def should_continue(chat_id, user_id, bot, message_id, text):
     (2, note) = تازه ثبت نام شد / باید تاس تعیین ذخیره شود
     """
     if not has_active_game(chat_id):
+        closed = take_expired_game_notice(chat_id, user_id)
+        if closed:
+            await bot.send_message(chat_id=chat_id, text=closed, reply_to_message_id=message_id)
+            return 0, None
         return 1, None
 
     if is_user_in_game(chat_id, user_id):
@@ -557,22 +672,16 @@ async def should_continue(chat_id, user_id, bot, message_id, text):
             game and game.get("status") == "waiting" and game.get("awaiting_rounds")
         )
         if waiting_for_rounds:
-            await bot.send_message(
-                chat_id=chat_id,
-                text="⏳ منتظر بمان... باید اول راند تعیین شه!",
-                reply_to_message_id=message_id
-            )
+            await _game_notice(bot, chat_id, user_id, "⏳ منتظر بمان... باید اول راند تعیین شه!", message_id)
             return 0, None
         if game and game.get("status") == "waiting":
             dice = game.get("players_dice") or {}
             contenders = game.get("qual_contenders")
             if contenders:
                 if user_id not in contenders:
-                    await bot.send_message(
-                        chat_id=chat_id,
-                        text="⚖️ تساوی در تاس تعیین است؛ فقط نفرات مساوی باید دوباره «تاس» بزنند.",
-                        reply_to_message_id=message_id,
-                    )
+                    await _game_notice(bot, chat_id, user_id,
+                                       "⚖️ تساوی در تاس تعیین است؛ فقط نفرات مساوی باید دوباره «تاس» بزنند.",
+                                       message_id)
                     return 0, None
                 if user_id not in dice:
                     if text != "تاس":
@@ -583,11 +692,8 @@ async def should_continue(chat_id, user_id, bot, message_id, text):
                         )
                         return 0, None
                     return 2, None
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text="✅ تاس تعیین شما ثبت شد. منتظر بقیه نفرات مساوی…",
-                    reply_to_message_id=message_id,
-                )
+                await _game_notice(bot, chat_id, user_id,
+                                   "✅ تاس تعیین شما ثبت شد. منتظر بقیه نفرات مساوی…", message_id)
                 return 0, None
             # جوین شده ولی تاس تعیین ثبت نشده (خطا بین جوین و register) → اجازهٔ ادامه
             if user_id not in dice:
@@ -599,22 +705,15 @@ async def should_continue(chat_id, user_id, bot, message_id, text):
                     )
                     return 0, None
                 return 2, None
-            await bot.send_message(
-                chat_id=chat_id,
-                text="✅ شما در بازی ثبت‌نام کرده‌اید. منتظر بقیه بازیکنان...",
-                reply_to_message_id=message_id
-            )
+            await _game_notice(bot, chat_id, user_id,
+                               "✅ شما در بازی ثبت‌نام کرده‌اید. منتظر بقیه بازیکنان...", message_id)
             return 0, None
         return 1, None
 
     if is_game_full(chat_id):
         from bot.helpers import quiet_extra_on
         if not quiet_extra_on(chat_id):
-            await bot.send_message(
-                chat_id=chat_id,
-                text="⚠️ توی این بازی نیستی تاس نریز!!\n",
-                reply_to_message_id=message_id
-            )
+            await _game_notice(bot, chat_id, user_id, "⚠️ توی این بازی نیستی تاس نریز!!\n", message_id)
         return 0, None
 
     if text != "تاس":
@@ -983,6 +1082,49 @@ async def handle_round_selection(chat_id, user_id, text, bot, message_id):
 
 _FINALIZE_GUARD: set[int] = set()
 
+# ─── «تساوی خاموش»: راندِ اضافه برای نفراتِ مساوی (پورت روبیکا) ─────────────────
+SUDDEN_DEATH_MAX = None      # بی‌سقف: مساویِ نهایی نداریم (مثل روبیکا)
+
+
+def restore_for_sudden_death(chat_id, game_snapshot: dict, progress_snapshot: dict, tied_ids) -> bool:
+    """send_final_results قبل از محاسبه بازی را پاک کرده؛ همان اسنپ‌شات برمی‌گردد و به نفراتِ
+    مساوی یک پرتابِ اضافه داده می‌شود (بقیه remaining=0 می‌مانند). اگر در همین فاصله بازیِ
+    دیگری ساخته شده باشد دست نمی‌زند. ورودی دوباره کسر نمی‌شود (پول فقط آخرِ بازی)."""
+    import time
+    tied = list(tied_ids or [])
+    if len(tied) < 2 or not game_snapshot or not progress_snapshot:
+        return False
+    if SUDDEN_DEATH_MAX is not None and int(game_snapshot.get("sudden_death_rounds") or 0) >= SUDDEN_DEATH_MAX:
+        return False
+    if any(t not in progress_snapshot for t in tied):
+        return False
+    with _game_lock(chat_id):
+        if ACTIVE_GAMES.get(chat_id):
+            return False
+        progress = {uid: dict(data) for uid, data in progress_snapshot.items()}
+        for uid in progress:
+            progress[uid]["remaining"] = 1 if uid in tied else 0
+            if progress[uid].get("actions_left") is not None:
+                progress[uid]["actions_left"] = 1 if uid in tied else 0
+        game = dict(game_snapshot)
+        game["status"] = "playing"
+        game["sudden_death_rounds"] = int(game.get("sudden_death_rounds") or 0) + 1
+        game["rounds"] = int(game.get("rounds") or 0) + 1
+        if game.get("total_rounds") is not None:
+            game["total_rounds"] = int(game.get("total_rounds") or 0) + 1
+        if game.get("is_turn_based"):
+            game["turn"] = tied[0]
+        game["expires_at"] = time.time() + PLAYING_TTL
+        ACTIVE_GAMES[chat_id] = game
+        GAME_PROGRESS[chat_id] = progress
+    clear_last_dice(chat_id)
+    try:
+        from bot import game_notes as _game_notes
+        _game_notes.track(chat_id, game)
+    except Exception:
+        pass
+    return True
+
 
 async def send_final_results(chat_id, bot, message_id):
     """اعلام نتیجه و بستن بازی — اول نتیجه، بعد پرداخت/چالش تا گیر نکند."""
@@ -990,6 +1132,11 @@ async def send_final_results(chat_id, bot, message_id):
     if cid in _FINALIZE_GUARD:
         return
     _FINALIZE_GUARD.add(cid)
+    try:
+        from bot import game_notes as _game_notes   # پایانِ عادی: یادداشتِ «بی‌نتیجه» لازم نیست
+        _game_notes.untrack(cid)
+    except Exception:
+        pass
 
     game_data = get_game(chat_id)
     progress_src = GAME_PROGRESS.get(chat_id) or GAME_PROGRESS.get(cid) or {}
@@ -999,6 +1146,7 @@ async def send_final_results(chat_id, bot, message_id):
         return
 
     # اسنپ‌شات قبل از پاک‌کردن بازی
+    sudden_death_started = False
     game_snap = dict(game_data)
     progress = {uid: dict(data) for uid, data in progress_src.items()}
 
@@ -1012,14 +1160,17 @@ async def send_final_results(chat_id, bot, message_id):
             players_list = list(game_snap.get("players") or [])
 
         total_rounds = game_snap.get("total_rounds", game_snap.get("rounds", 0))
+        from bot import game_kinds as _gk
+        _kind_key = _gk.kind_of_game(game_snap)
+        _maxp = max(1, _gk.get(_kind_key).max_points)
         results = []
         for uid, data in progress.items():
             total = int(data.get("total", 0) or 0)
             remaining = int(data.get("remaining", 0) or 0)
             tracked = int(data.get("dice_rolled", 0) or 0)
             count = tracked if tracked > 0 else max(0, int(total_rounds or 0) - remaining)
-            if total > 6 * max(count, 1):
-                count = max(count, (total + 5) // 6)
+            if total > _maxp * max(count, 1):
+                count = max(count, (total + _maxp - 1) // _maxp)
             results.append((uid, total, count))
 
         if not results:
@@ -1066,6 +1217,31 @@ async def send_final_results(chat_id, bot, message_id):
             winner_id = None
             # تساوی کامل: همه بازیکنان امتیاز برابر دارند → بدون حق‌واسطه، بدون کسر
             is_full_tie = len(winner_ids) >= max(1, len(players_list))
+
+        # ── تساوی + «تساوی خاموش» → یک پرتابِ اضافه برای نفراتِ مساوی، تا مشخص شدنِ برنده
+        if is_tie and not _gk.ties_enabled():
+            if restore_for_sudden_death(chat_id, game_snap, progress, winner_ids):
+                sudden_death_started = True
+                extra_no = int((ACTIVE_GAMES.get(chat_id) or {}).get("sudden_death_rounds") or 1)
+                first_line = ""
+                if game_snap.get("is_turn_based"):
+                    first_line = f"\n🔁 نوبت اول: {safe_name(winner_ids[0])}"
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=(f"⚖️ مساوی! {winner_display} — امتیاز {top_score}\n"
+                          f"➕ راند اضافه {extra_no} — یک «تاس» اضافه برای هر نفر\n"
+                          f"✅ فقط همین بازیکنان «تاس» بفرستند.{first_line}"),
+                    reply_to_message_id=message_id,
+                    parse_mode="HTML",
+                )
+                return
+
+        # بازی فقط وقتی برای چالش / لیگ / گردونه / جوایزِ آمار حساب می‌شود که برنده‌ی قطعی
+        # داشته باشد و همه واقعاً پرتاب کرده باشند (پول طبقِ روال تسویه می‌شود) — پورت روبیکا
+        everyone_rolled = bool(players_list) and all(
+            any(r_uid == p and int(r_cnt or 0) > 0 for r_uid, _t, r_cnt in results) for p in players_list
+        )
+        game_counts_for_rewards = (not is_tie) and everyone_rolled
 
         lines = []
         if winner_display and not is_tie:
@@ -1152,6 +1328,7 @@ async def send_final_results(chat_id, bot, message_id):
                                 game_no=game_no,
                                 winner_payouts=winner_payouts if is_tie else None,
                                 record_league=not is_tie,
+                                counts_for_rewards=game_counts_for_rewards,
                             ),
                             timeout=30,
                         )
@@ -1249,7 +1426,9 @@ async def send_final_results(chat_id, bot, message_id):
         def _persist_history():
             import time
             from account.models import DiceGameHistory
-            game_session = f"{chat_id}_{int(time.time() * 1000)}"
+            game_session = _gk.session_key(_kind_key, f"{chat_id}_{int(time.time() * 1000)}")
+            if not game_counts_for_rewards:
+                game_session = _gk.mark_no_reward(game_session)   # تساوی / کسی پرتاب نکرد
             has_bet = _game_has_money_bet(game_snap)
             ba = int(game_snap.get("bet_amount") or 0) if has_bet else 0
             ea = wa = 0
@@ -1280,8 +1459,8 @@ async def send_final_results(chat_id, bot, message_id):
                     else:
                         amt = 0
                 avg_val = total_score / roll_count if roll_count > 0 else 0.0
-                if avg_val > 6 and total_score > 0:
-                    roll_count = max(roll_count, (total_score + 5) // 6)
+                if avg_val > _maxp and total_score > 0:
+                    roll_count = max(roll_count, (total_score + _maxp - 1) // _maxp)
                     avg_val = total_score / roll_count
                 DiceGameHistory.objects.create(
                     telegram_chat_id=chat_id,
@@ -1313,7 +1492,8 @@ async def send_final_results(chat_id, bot, message_id):
         except Exception:
             pass
     finally:
-        finish_game_cleanup(chat_id)
+        if not sudden_death_started:
+            finish_game_cleanup(chat_id)
         _FINALIZE_GUARD.discard(cid)
 
 
@@ -1354,7 +1534,7 @@ def _multinomial_fair(count_):
 # ─── تابع اصلی handle_dice ───────────────────────────────────────────────────
 
 async def handle_dice(text, chat_id, message_id, bot, user_id, dice_option_off, theme_id=1,
-                      telegram_emoji_on=False):
+                      telegram_emoji_on=False, kind: str = "dice"):
     text = text or ""
     theme = get_theme(theme_id)
     separator = theme["separator"]
@@ -1454,12 +1634,21 @@ async def handle_dice(text, chat_id, message_id, bot, user_id, dice_option_off, 
     if game and game.get("status") == "playing":
         claimed, _remaining, error_msg = claim_roll_slots(chat_id, user_id, dice_count)
         if not claimed:
-            await bot.send_message(chat_id=chat_id, text=error_msg, reply_to_message_id=message_id)
+            await _game_notice(bot, chat_id, user_id, error_msg, message_id)
             return
         claimed_slots = True
         isolate_match_dice(chat_id, user_id)
         if int(game.get("total_rounds") or game.get("rounds") or 0) <= 2:
             roll_off = False
+
+    # ─── پنالتی/دارت/… (game_kinds) — همان موتور، امتیازِ همان بازی ─────────
+    if kind and kind != "dice":
+        await _kind_throw(
+            chat_id, user_id, dice_count, message_id, bot, kind,
+            should_cont=should_cont, join_note=join_note, claimed_slots=claimed_slots,
+            telegram_emoji_on=telegram_emoji_on,
+        )
+        return
 
     # ─── تاس تکی ─────────────────────────────────────────────────────────────
     if dice_count == 1:
@@ -1598,6 +1787,61 @@ async def handle_dice(text, chat_id, message_id, bot, user_id, dice_option_off, 
             )
         except Exception:
             pass
+
+
+KIND_NATIVE_WAIT = 2.5   # ثانیه — تا انیمیشنِ تلگرام تمام شود و نتیجه لو نرود
+
+
+async def _kind_throw(chat_id, user_id, count, message_id, bot, kind, *, should_cont, join_note,
+                      claimed_slots, telegram_emoji_on) -> None:
+    """پرتابِ بازی‌های غیرِ تاس داخلِ مسابقه (bot باید KindBot باشد تا متن‌ها محلی شوند)."""
+    from bot import game_kinds as _gk
+
+    k = _gk.get(kind)
+    total = None
+    msg = ""
+    if count == 1 and telegram_emoji_on and k.tg_emoji:
+        # انیمیشنِ واقعیِ تلگرام؛ عددِ همان انیمیشن امتیاز است
+        try:
+            sent = await _gk.KindBot.unwrap(bot).send_dice(
+                chat_id, emoji=k.tg_emoji, reply_to_message_id=message_id,
+            )
+            mapped = _gk.native_points(kind, sent.dice.value)
+        except Exception:
+            mapped = None
+        if mapped:
+            total, label = mapped
+            await asyncio.sleep(KIND_NATIVE_WAIT)
+            msg = f"{_html_escape(label)}\n📊 امتیاز: <b>{int(total)}</b>"
+    if total is None:
+        out = _gk.roll(kind, count)
+        total = int(out["total"])
+        msg = _gk.render_throw(kind, out)
+
+    game = get_game(chat_id)
+    if game and game.get("status") == "playing":
+        await _handle_game_roll(chat_id, user_id, count, total, msg, message_id, bot, slots_claimed=claimed_slots)
+        return
+    if join_note:
+        msg += join_note
+    try:
+        await bot.send_message(chat_id=chat_id, text=msg, reply_to_message_id=message_id, parse_mode="HTML")
+    except Exception:
+        pass
+    if should_cont == 2 and count == 1:
+        await asyncio.sleep(0.4)
+        try:
+            await register_and_save_dice(chat_id, user_id, int(total), bot, message_id)
+        except Exception:
+            try:
+                await register_and_save_dice(chat_id, user_id, int(total), bot, message_id)
+            except Exception:
+                pass
+
+
+def _html_escape(s) -> str:
+    import html as _h
+    return _h.escape(str(s or ""))
 
 
 async def _handle_game_roll(chat_id, user_id, dice_count, total, msg, message_id, bot, *, slots_claimed: bool = False):

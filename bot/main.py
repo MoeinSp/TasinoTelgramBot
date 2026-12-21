@@ -218,7 +218,27 @@ async def _build_bot_dp():
         coalesce=True,
         misfire_grace_time=3600,
     )
+    # فیچرهای پورت‌شده از روبیکا: کوئیز، ماموریت، صف‌ها — هر دقیقه
+    from bot.handlers.rubika_port import minute_tick as _rubika_port_tick
+    scheduler.add_job(
+        _with_db(_rubika_port_tick),
+        "cron",
+        second=5,
+        args=[bot],
+        id="rubika_port_tick",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=50,
+    )
     scheduler.start()
+    try:
+        from bot.handlers.rubika_port import startup as _rubika_port_startup
+        await sync_to_async(close_old_connections)()
+        await _rubika_port_startup(bot)
+    except Exception:
+        logger.exception("rubika_port startup failed")
+    finally:
+        await sync_to_async(close_old_connections)()
     from bot.backup_schedule import set_scheduler
     set_scheduler(scheduler)
     try:

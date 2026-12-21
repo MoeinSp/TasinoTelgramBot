@@ -175,6 +175,12 @@ class BotSiteConfig(models.Model):
         verbose_name="تم‌های سفارشی تاس",
         help_text='مثل {"1":{"single_header":"..."},"16":{...}} — روی ۱۵ تم پیش‌فرض می‌نشیند',
     )
+    enabled_games = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name="مسابقه‌های روشن (پنالتی/دارت/…)",
+        help_text='مثل {"dart": true}؛ کلیدی که نیست = خاموش. تاس همیشه روشن است. دستور: «شروع دارت روشن» (سازنده).',
+    )
     admin_sensitive_hidden = models.BooleanField(
         default=False,
         verbose_name="مخفی حساس از ادمین (سراسری)",

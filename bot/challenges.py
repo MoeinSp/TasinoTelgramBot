@@ -176,7 +176,7 @@ def format_challenge_announce(ch, *, started: bool = False) -> str:
         head,
         "━━━━━━━━━━━━━━━━━━",
         f"{type_label(ch.challenge_type)}",
-        f"🎁 جایزه: {int(ch.prize_amount):,} واحد",
+        prize_line(ch),
     ]
     if is_race_type(ch.challenge_type):
         lines.append(f"🕐 زمان شروع: {_fmt_dt(ch.start_at)}")
@@ -195,6 +195,8 @@ def format_challenge_announce(ch, *, started: bool = False) -> str:
         conds.append(f"• حداقل {int(ch.min_games_today)} مسابقه تاس امروز")
     if int(ch.min_wallet or 0) > 0:
         conds.append(f"• حداقل موجودی کیف پول: {int(ch.min_wallet):,}")
+    if int(getattr(ch, "min_bet", 0) or 0) > 0:
+        conds.append(f"• حداقل مبلغ شرط هر بازی: {int(ch.min_bet):,} واحد")
     if not conds:
         conds.append("• بدون محدودیت — همه می‌توانند شرکت کنند")
     lines.extend(conds)
@@ -209,22 +211,27 @@ def format_challenge_announce(ch, *, started: bool = False) -> str:
             "🔒 چالش بلافاصله بسته می‌شود و جایزه فقط به یک نفر داده می‌شود.",
         ])
     else:
+        places = prize_places(ch)
         if ch.challenge_type == "max_count":
-            lines.extend([
-                "ℹ️ هر بار در مسابقه تاس با شرط شرکت کنید، ۱ بازی به تعدادتان اضافه می‌شود.",
-                "🏅 در پایان، نفر(های) با بیشترین تعداد بازی جایزه را می‌گیرند (تساوی = تقسیم).",
-            ])
+            lines.append("ℹ️ هر بار در مسابقه تاس با شرط شرکت کنید، ۱ بازی به تعدادتان اضافه می‌شود.")
+            if places == 1:
+                lines.append("🏅 در پایان، نفر(های) با بیشترین تعداد بازی جایزه را می‌گیرند (تساوی = تقسیم).")
         elif ch.challenge_type == "max_bet":
-            lines.extend([
+            lines.append(
                 "ℹ️ با شرکت در مسابقه تاس با شرط، بالاترین مبلغ ورودی شما ثبت می‌شود "
-                "(در حالت فیکس و اضافه، مبلغی که از کیف کم می‌شود ملاک است).",
-                "🏅 در پایان، نفر(های) با بیشترین ورودی جایزه را می‌گیرند (تساوی = تقسیم).",
-            ])
+                "(در حالت فیکس و اضافه، مبلغی که از کیف کم می‌شود ملاک است)."
+            )
+            if places == 1:
+                lines.append("🏅 در پایان، نفر(های) با بیشترین ورودی جایزه را می‌گیرند (تساوی = تقسیم).")
         else:
-            lines.extend([
-                "ℹ️ با انجام بازی مربوطه در بازه زمانی، امتیازت ثبت می‌شود.",
-                "🏅 در پایان، برنده جایزه را از مالک گروه دریافت می‌کند.",
-            ])
+            lines.append("ℹ️ با انجام بازی مربوطه در بازه زمانی، امتیازت ثبت می‌شود.")
+            if places == 1:
+                lines.append("🏅 در پایان، برنده جایزه را از مالک گروه دریافت می‌کند.")
+        if places > 1:
+            p = prize_list(ch)
+            lines.append(f"🏅 در پایان، نفرات اول تا {PLACE_NAMES[places - 1]} به ترتیب جایزه می‌گیرند:")
+            lines.extend(f"   {PLACE_MEDALS[i]} نفر {PLACE_NAMES[i]}: {p[i]:,} واحد" for i in range(places))
+            lines.append("⚖️ تساوی = جایزه‌ی رتبه‌هایی که نفرات مساوی گرفته‌اند بین‌شان تقسیم می‌شود.")
     return "\n".join(lines)
 
 
@@ -251,7 +258,7 @@ def format_challenge_end_warning(
         "⏰ یک دقیقه تا پایان چالش!",
         "━━━━━━━━━━━━━━━━━━",
         f"{type_label(ch.challenge_type)}",
-        f"🎁 جایزه: {int(ch.prize_amount or 0):,} واحد",
+        prize_line(ch),
         "━━━━━━━━━━━━━━━━━━",
         "⏳ فقط ۶۰ ثانیه تا اعلام نتیجه نهایی باقی مانده.",
     ]
@@ -328,6 +335,36 @@ def format_challenge_winner(
     )
 
 
+def format_challenge_podium(ch, payouts: list[dict], names: dict) -> str:
+    """پایان چالش با جایزه‌ی نفر اول تا سوم (payouts از compute_payouts)."""
+    metric = _metric_label(ch.challenge_type)
+    unit = _metric_unit(ch.challenge_type)
+    groups: dict[int, list[dict]] = {}
+    for p in payouts:
+        groups.setdefault(int(p["place"]), []).append(p)
+    lines = ["🏅 پایان چالش", "━━━━━━━━━━━━━━━━━━", f"{type_label(ch.challenge_type)}", ""]
+    for place in sorted(groups):
+        rows = groups[place]
+        medal = PLACE_MEDALS[place - 1] if place <= len(PLACE_MEDALS) else "🏅"
+        who = " و ".join(names.get(r["uid"]) or str(r["uid"]) for r in rows)
+        title = f"نفر {PLACE_NAMES[place - 1]}" if place <= len(PLACE_NAMES) else f"رتبه {place}"
+        if len(rows) > 1:
+            title += f" (مشترک، {len(rows)} نفر)"
+        amount = int(rows[0]["amount"])
+        lines.append(f"{medal} {title}: {who}")
+        lines.append(f"   📊 {metric}: {int(rows[0]['score']):,} {unit}".rstrip())
+        if amount > 0:
+            lines.append(f"   🎁 {'سهم هر نفر' if len(rows) > 1 else 'جایزه'}: {amount:,} واحد")
+    paid = sum(int(p["amount"]) for p in payouts)
+    lines += ["━━━━━━━━━━━━━━━━━━", f"💰 مجموع جوایز: {paid:,} واحد"]
+    if paid < prize_total(ch):
+        lines.append("ℹ️ رتبه‌ای که نفری نداشت جایزه‌اش پرداخت نشد.")
+    if any(p["tied"] for p in payouts):
+        lines.append("⚖️ نفرات مساوی جایزه‌ی رتبه‌هایشان را با هم تقسیم کردند.")
+    lines.append("✅ جایزه‌ها به کیف پول برندگان اضافه شد")
+    return "\n".join(lines)
+
+
 def format_challenge_no_winner(ch) -> str:
     return (
         "🏁 پایان چالش\n"
@@ -343,14 +380,16 @@ def _plays_today(chat_id, user_id, game_type: str) -> int:
 
 
 def _dice_matches_today(chat_id, user_id) -> int:
-    """تعداد رکوردهای DiceGameHistory کاربر در گروه برای امروز."""
+    """تعداد مسابقه‌های «معتبرِ» امروزِ کاربر در گروه — همه‌ی بازی‌ها (تاس، پنالتی، دارت، …).
+    تساوی و بازی‌ای که کسی در آن پرتاب نکرد (پسوندِ «~nr») شمرده نمی‌شود (پورت روبیکا)."""
     from account.models import DiceGameHistory
+    from bot.game_kinds import NO_REWARD_SESSION_SUFFIX
 
     return DiceGameHistory.objects.filter(
         telegram_chat_id=int(chat_id),
         telegram_user_id=int(user_id),
         created_at__gte=_today_start(),
-    ).count()
+    ).exclude(game_session__endswith=NO_REWARD_SESSION_SUFFIX).count()
 
 
 def _wallet_balance(chat_id, user_id) -> int:
@@ -421,6 +460,86 @@ def _winner_metric(ch, entry) -> int:
     return int(entry.total_score or 0)
 
 
+# ─── جایزه‌ی نفر اول تا سوم (پورت از روبیکا) ─────────────────────────────────
+PLACE_MEDALS = ("🥇", "🥈", "🥉")
+PLACE_NAMES = ("اول", "دوم", "سوم")
+
+
+def prize_list(ch) -> list[int]:
+    """[نفر اول، دوم، سوم]"""
+    return [
+        max(0, int(getattr(ch, "prize_amount", 0) or 0)),
+        max(0, int(getattr(ch, "prize_second", 0) or 0)),
+        max(0, int(getattr(ch, "prize_third", 0) or 0)),
+    ]
+
+
+def prize_places(ch) -> int:
+    """تعداد رتبه‌های جایزه‌دار (۱ تا ۳). چالش «اولین نفر» همیشه یک برنده دارد."""
+    if is_race_type(ch.challenge_type):
+        return 1
+    p = prize_list(ch)
+    return 3 if p[2] > 0 else (2 if p[1] > 0 else 1)
+
+
+def prize_total(ch) -> int:
+    return sum(prize_list(ch)[:prize_places(ch)])
+
+
+def prize_podium(ch) -> str:
+    """«🥇 ۱۰۰ | 🥈 ۵۰ | 🥉 ۲۰» یا فقط «۱۰۰» وقتی یک جایزه است."""
+    p, n = prize_list(ch), prize_places(ch)
+    if n == 1:
+        return f"{p[0]:,}"
+    return " | ".join(f"{PLACE_MEDALS[i]} {p[i]:,}" for i in range(n))
+
+
+def prize_line(ch) -> str:
+    if prize_places(ch) == 1:
+        return f"🎁 جایزه: {prize_list(ch)[0]:,} واحد"
+    return f"🎁 جوایز: {prize_podium(ch)} واحد"
+
+
+def _ranked_scores(ch) -> list[tuple[int, int]]:
+    """(کاربر، بهترین امتیاز) از زیاد به کم؛ تساوی به ترتیب ثبت."""
+    best: dict[int, int] = {}
+    order: list[int] = []
+    for e in ch.entries.all().order_by("id"):
+        uid, val = _entry_user_id(e), _winner_metric(ch, e)
+        if not uid or val <= 0:
+            continue
+        if uid not in best:
+            order.append(uid)
+            best[uid] = val
+        elif val > best[uid]:
+            best[uid] = val
+    return sorted(((u, best[u]) for u in order), key=lambda r: -r[1])
+
+
+def compute_payouts(ch) -> list[dict]:
+    """برندگان و سهمشان. تساوی: جایزه‌ی رتبه‌هایی که نفرات مساوی می‌گیرند جمع و بین‌شان تقسیم
+    می‌شود (دو نفر مساوی اول = جایزه‌ی اول + دوم نصف‌نصف و نفر بعدی سوم است). با یک جایزه
+    همان رفتار قبلی: جایزه بین صدرنشینان مساوی تقسیم می‌شود.
+    خروجی: [{uid, place, score, amount, tied}] — place = رتبه‌ی شروع گروه (۱ تا ۳)."""
+    ranked = _ranked_scores(ch)
+    prizes, places = prize_list(ch), prize_places(ch)
+    out: list[dict] = []
+    pos = i = 0
+    while i < len(ranked) and pos < places:
+        score = ranked[i][1]
+        group = [u for u, s in ranked[i:] if s == score]
+        k = len(group)
+        pool = sum(prizes[pos:min(pos + k, places)])
+        share = pool // k
+        rem = pool - share * k
+        for j, uid in enumerate(group):
+            out.append({"uid": uid, "place": pos + 1, "score": score,
+                        "amount": share + (rem if j == 0 else 0), "tied": k > 1})
+        pos += k
+        i += k
+    return out
+
+
 @sync_to_async
 def create_challenge(
     chat_id,
@@ -432,14 +551,27 @@ def create_challenge(
     min_wallet: int = 0,
     publish_delay_minutes: int = 0,
     publish_clock: str | None = None,
+    *,
+    min_bet: int = 0,
+    prize_second: int = 0,
+    prize_third: int = 0,
 ):
     from account.models import GroupChallenge
 
+    if is_race_type(challenge_type):
+        prize_second = prize_third = 0          # «اولین نفر» فقط یک برنده دارد
+    if int(prize_third or 0) > 0 and int(prize_second or 0) <= 0:
+        raise ValueError("برای جایزه‌ی نفر سوم، اول جایزه‌ی نفر دوم را تنظیم کنید.")
     start = resolve_publish_start(
         publish_delay_minutes=publish_delay_minutes,
         publish_clock=publish_clock,
     )
     if is_race_type(challenge_type):
+        if has_active_race_challenge_sync(chat_id, challenge_type):
+            raise ValueError(
+                f"یک {type_label(challenge_type)} فعال در این گروه وجود دارد.\n"
+                "تا پایان یا لغو آن، چالش هم‌نوع جدید نمی‌توان ساخت."
+            )
         end = start + timedelta(days=_RACE_OPEN_DAYS)
     else:
         end = start + timedelta(hours=max(1, int(duration_hours or 24)))
@@ -450,8 +582,11 @@ def create_challenge(
         created_by=int(created_by),
         challenge_type=challenge_type,
         prize_amount=max(0, int(prize_amount)),
+        prize_second=max(0, int(prize_second or 0)),
+        prize_third=max(0, int(prize_third or 0)),
         min_games_today=max(0, int(min_games_today)),
         min_wallet=max(0, int(min_wallet)),
+        min_bet=max(0, int(min_bet or 0)),
         start_at=start,
         end_at=end,
         status="active",
@@ -585,7 +720,7 @@ def _record_score_sync(ch, user_id, points: int, *, mode: str):
                     "user_id": int(user_id),
                     "new_score": points,
                     "prev_score": global_best,
-                    "prize": int(locked_ch.prize_amount or 0),
+                    "prize": prize_total(locked_ch),
                     "end_at": locked_ch.end_at,
                     "tied": False,
                 }
@@ -603,7 +738,7 @@ def _record_score_sync(ch, user_id, points: int, *, mode: str):
                     "user_id": int(user_id),
                     "new_score": points,
                     "prev_score": global_best,
-                    "prize": int(locked_ch.prize_amount or 0),
+                    "prize": prize_total(locked_ch),
                     "end_at": locked_ch.end_at,
                     "tied": True,
                 }
@@ -619,7 +754,7 @@ def _record_score_sync(ch, user_id, points: int, *, mode: str):
                     "user_id": int(user_id),
                     "new_score": new_total,
                     "prev_score": global_best,
-                    "prize": int(locked_ch.prize_amount or 0),
+                    "prize": prize_total(locked_ch),
                     "end_at": locked_ch.end_at,
                 }
         elif mode == "sum":
@@ -865,6 +1000,8 @@ def record_bet_silent(chat_id, user_id, bet_amount: int, *, for_league: bool = T
         start_at__lte=now, end_at__gte=now,
         announce_message_id=_ANN_STARTED,
     ):
+        if int(getattr(ch, "min_bet", 0) or 0) > bet_amount:
+            continue
         try:
             _entry, _err, break_info = _record_score_sync(ch, user_id, bet_amount, mode="best")
             if break_info:
@@ -877,6 +1014,8 @@ def record_bet_silent(chat_id, user_id, bet_amount: int, *, for_league: bool = T
         start_at__lte=now, end_at__gte=now,
         announce_message_id=_ANN_STARTED,
     ):
+        if int(getattr(ch, "min_bet", 0) or 0) > bet_amount:
+            continue
         try:
             _entry, _err, break_info = _record_score_sync(ch, user_id, 1, mode="count")
             if break_info:
@@ -985,7 +1124,7 @@ def settle_challenge_sync(ch, *, force: bool = False):
             locked.winner_id = _entry_user_id(winners[0])
             locked.winner_score = int(score)
         locked.save(update_fields=["status", "settled", "winner_id", "winner_score"])
-    return locked, bool(winners and int(locked.prize_amount or 0) > 0)
+    return locked, bool(winners and prize_total(locked) > 0)
 
 
 @sync_to_async
@@ -1085,6 +1224,30 @@ async def flush_challenge_breaks(bot, chat_id) -> int:
     return n
 
 
+async def _owner_id_for(chat_id) -> int | None:
+    """مالکِ گروه — اول از کشِ رم، بعد دیتابیس (کشِ سرد بعد از ری‌استارت)."""
+    from bot import cache
+    try:
+        own = cache.OWNER_CACHE.get(int(chat_id))
+    except (TypeError, ValueError):
+        return None
+    if own:
+        try:
+            return int(own)
+        except (TypeError, ValueError):
+            pass
+
+    def _db():
+        from account.models import TelegramGroupMember
+        return (TelegramGroupMember.objects.filter(telegram_chat_id=int(chat_id), is_owner=True)
+                .values_list("telegram_user_id", flat=True).first())
+    try:
+        oid = await sync_to_async(_db)()
+        return int(oid) if oid else None
+    except Exception:
+        return None
+
+
 async def pay_and_announce_challenge(
     bot, ch, *, prepend_text: str | None = None, reply_to=None,
 ) -> None:
@@ -1092,10 +1255,12 @@ async def pay_and_announce_challenge(
     from bot import cache
     from bot.finance import increase_wallet, wallet_idemp_paid
 
+    payouts: list[dict] = []
     if is_race_type(ch.challenge_type):
         winner_ids = [int(ch.winner_id)] if ch.winner_id else []
     else:
-        winner_ids = await sync_to_async(get_tied_winner_ids_sync)(ch)
+        payouts = await sync_to_async(compute_payouts)(ch)
+        winner_ids = [int(p["uid"]) for p in payouts]
         if not winner_ids and ch.winner_id:
             winner_ids = [int(ch.winner_id)]
 
@@ -1111,17 +1276,23 @@ async def pay_and_announce_challenge(
             uniq.append(key)
     winner_ids = uniq
 
-    prize_total = int(ch.prize_amount or 0)
+    total = prize_total(ch)
     n = len(winner_ids)
-    share = (prize_total // n) if n else 0
-    remainder = (prize_total - share * n) if n else 0
+    share = (total // n) if n else 0
+    remainder = (total - share * n) if n else 0
+    amounts = {int(p["uid"]): int(p["amount"]) for p in payouts}
+    if not amounts:                                   # «اولین نفر» / سازگاری
+        amounts = {uid: share + (remainder if i == 0 else 0) for i, uid in enumerate(winner_ids)}
+    multi_place = prize_places(ch) > 1
 
     paid_new = 0
     already = 0
-    if n and prize_total > 0:
-        payer_id = ch.created_by or cache.OWNER_CACHE.get(int(ch.telegram_chat_id))
-        for i, uid in enumerate(winner_ids):
-            amount = share + (remainder if i == 0 else 0)
+    if n and total > 0:
+        # مثل روبیکا: جایزه «از سمت مالک» ثبت می‌شود تا تراز تسویه‌ی ادمینِ سازنده خالص بماند؛
+        # اگر مالک پیدا نشد به سازنده برمی‌گردد.
+        payer_id = await _owner_id_for(ch.telegram_chat_id) or ch.created_by
+        for uid in winner_ids:
+            amount = int(amounts.get(uid) or 0)
             if amount <= 0:
                 continue
             desc = f"جایزه چالش {type_label(ch.challenge_type)} #idemp:ch:{ch.id}:{uid}"
@@ -1142,7 +1313,10 @@ async def pay_and_announce_challenge(
     if already and not paid_new:
         return
     try:
-        if winner_ids:
+        if winner_ids and multi_place and payouts:
+            names = {uid: await _mention(bot, uid) for uid in winner_ids}
+            text = format_challenge_podium(ch, payouts, names)
+        elif winner_ids:
             names = [await _mention(bot, uid) for uid in winner_ids]
             text = format_challenge_winner(
                 ch,
@@ -1293,7 +1467,7 @@ def _countdown_text(ch) -> str:
         "⏱ ۱۰ ثانیه تا شروع چالش!\n"
         "━━━━━━━━━━━━━━━━━━\n"
         f"{type_label(ch.challenge_type)}\n"
-        f"🎁 جایزه: {int(ch.prize_amount):,} واحد\n"
+        f"{prize_line(ch)}\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "🔔 آماده باشید!"
     )
@@ -1325,6 +1499,51 @@ async def _send_countdown_once(bot, ch) -> bool:
         return False
 
 
+# ─── سقفِ تلاشِ پیامِ شروع (پورت روبیکا) ─────────────────────────────────────
+# اگر ربات از گروه بیرون شده یا اجازه‌ی ارسال ندارد، پیامِ «شروع شد» هیچ‌وقت نمی‌رود و جاب
+# برای همیشه دوباره تلاش می‌کرد (و چالش هیچ‌وقت شروع نمی‌شد). حالا بعد از چند شکست یا
+# ۳ دقیقه بعد از start_at، چالش بی‌پیام «شروع‌شده» علامت می‌خورد.
+_start_announce_fails: dict[int, int] = {}
+MAX_ANNOUNCE_FAILS = 12            # با جاب ۵ ثانیه‌ای ≈ ۱ دقیقه تلاش
+START_ANNOUNCE_GIVE_UP_SEC = 180   # حداکثر ۳ دقیقه بعد از start_at
+
+
+def _is_permanent_send_error(exc) -> bool:
+    try:
+        from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+    except Exception:
+        return False
+    if isinstance(exc, TelegramForbiddenError):
+        return True
+    if isinstance(exc, TelegramBadRequest):
+        msg = str(exc).lower()
+        return any(k in msg for k in ("chat not found", "not enough rights", "have no rights",
+                                      "chat_write_forbidden", "group chat was upgraded", "chat was deleted"))
+    return False
+
+
+def _should_give_up_announce(*, fails: int, start_at, permanent: bool) -> bool:
+    if permanent or fails >= MAX_ANNOUNCE_FAILS:
+        return True
+    try:
+        return (timezone.now() - start_at).total_seconds() >= START_ANNOUNCE_GIVE_UP_SEC
+    except Exception:
+        return False
+
+
+@sync_to_async
+def abandon_challenge_start_announce(challenge_id: int) -> bool:
+    """قطعِ تلاشِ بی‌پایان: چالش «شروع‌شده» علامت می‌خورد؛ نتایج از همین لحظه شمرده می‌شوند."""
+    from account.models import GroupChallenge
+
+    updated = GroupChallenge.objects.filter(
+        id=int(challenge_id), status="active", settled=False,
+    ).filter(
+        Q(announce_message_id__isnull=True) | _countdown_q() | Q(announce_message_id=_ANN_SENDING)
+    ).update(announce_message_id=_ANN_STARTED)
+    return bool(updated)
+
+
 async def _send_start_once(bot, ch) -> bool:
     """ارسال «شروع شد»؛ امتیاز فقط بعد از finalize (موفقیت ارسال) شمرده می‌شود."""
     prev_ann = getattr(ch, "announce_message_id", None)
@@ -1343,10 +1562,19 @@ async def _send_start_once(bot, ch) -> bool:
         text = format_challenge_announce(ch, started=True)
         await bot.send_message(int(ch.telegram_chat_id), text, parse_mode="HTML")
         await finalize_challenge_started(ch.id)
+        _start_announce_fails.pop(ch.id, None)
         return True
-    except Exception:
+    except Exception as exc:
         logger.exception("challenge start announce failed id=%s", ch.id)
         try:
+            fails = _start_announce_fails.get(ch.id, 0) + 1
+            _start_announce_fails[ch.id] = fails
+            if _should_give_up_announce(fails=fails, start_at=ch.start_at,
+                                        permanent=_is_permanent_send_error(exc)):
+                logger.warning("challenge start msg GIVE UP id=%s fails=%s → mark started", ch.id, fails)
+                await abandon_challenge_start_announce(ch.id)
+                _start_announce_fails.pop(ch.id, None)
+                return False
             # برگرد به countdown/pending تا دوباره تلاش شود
             rollback_to = prev_ann
             if rollback_to == _ANN_SENDING:
@@ -1766,7 +1994,8 @@ def get_challenge_status_rows(chat_id) -> list[dict]:
         rows.append({
             "id": ch.id,
             "type": ch.challenge_type,
-            "prize": int(ch.prize_amount or 0),
+            "prize": prize_total(ch),
+            "podium": prize_podium(ch),
             "start_at": ch.start_at,
             "end_at": ch.end_at,
             "is_race": is_race_type(ch.challenge_type),
@@ -1791,7 +2020,8 @@ async def build_challenges_status_text(bot, chat_id) -> str:
     ]
     for i, row in enumerate(rows, 1):
         lines.append(f"{i}) {type_label(row['type'])}")
-        lines.append(f"🎁 جایزه: {int(row['prize']):,} واحد")
+        podium = row.get("podium") or f"{int(row['prize']):,}"
+        lines.append(f"🎁 {'جوایز' if '|' in podium else 'جایزه'}: {podium} واحد")
         if row["is_race"]:
             lines.append(f"🕐 شروع: {_fmt_dt(row['start_at'])}")
             if row.get("rule"):

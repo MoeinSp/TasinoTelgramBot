@@ -5,6 +5,20 @@ TOP_N = 3
 MAX_BET_GAMES = 5
 
 
+def format_kind_breakdown(records) -> str:
+    """«🎮 مسابقه‌ها: 🎲 12 · ⚽ 3 · 🎯 2» — فقط وقتی غیر از تاس هم بازی شده (پورت از روبیکا)."""
+    from bot import game_kinds as _gk
+    per: dict[str, set] = {}
+    for rec in records:
+        sess = (getattr(rec, "game_session", "") or "").strip()
+        if sess:
+            per.setdefault(_gk.kind_from_session(sess), set()).add(sess)
+    if not per or set(per) == {_gk.DICE}:
+        return ""
+    parts = [f"{_gk.get(k).emoji} {len(v)}" for k, v in sorted(per.items(), key=lambda kv: -len(kv[1]))]
+    return "🎮 مسابقه‌ها: " + " · ".join(parts)
+
+
 def format_dice_game_stats(records, title: str, name_map: dict, *, prizes: dict | None = None) -> str:
     """name_map: user_id -> display name (HTML allowed)."""
     if not records:
@@ -27,14 +41,19 @@ def format_dice_game_stats(records, title: str, name_map: dict, *, prizes: dict 
     profit_sum: dict = {}
     sessions: dict[str, dict] = {}
 
+    from bot.game_kinds import session_counts_for_rewards
+
     for rec in records:
         uid = rec.telegram_user_id
-        games_count[uid] = games_count.get(uid, 0) + 1
         if rec.winner:
             win_count[uid] = win_count.get(uid, 0) + 1
         profit_sum[uid] = profit_sum.get(uid, 0) + int(rec.amount_won or 0)
 
         session = (rec.game_session or "").strip()
+        # «پربازی‌ترین» و «بیشترین شرط» پایه‌ی جوایزِ آمارند؛ مثلِ خودِ جایزه تساوی را نمی‌شمارند
+        if not session_counts_for_rewards(session):
+            continue
+        games_count[uid] = games_count.get(uid, 0) + 1
         bet = int(rec.bet_amount or 0)
         if session and bet > 0:
             bucket = sessions.setdefault(session, {"bet": bet, "players": set()})
@@ -42,6 +61,9 @@ def format_dice_game_stats(records, title: str, name_map: dict, *, prizes: dict 
 
     medals = ["🥇", "🥈", "🥉"]
     lines = [f"<b>{title}</b>", "━━━━━━━━━━━━━━━━"]
+    _kinds_line = format_kind_breakdown(records)
+    if _kinds_line:
+        lines.append(_kinds_line)
     if prize_games > 0 or prize_max_bet > 0:
         from bot.stat_prizes import format_daily_prizes_line
         lines.append(format_daily_prizes_line(prizes, html=True))
@@ -125,6 +147,11 @@ def format_my_dice_stats(records, title: str, user_label: str) -> str:
         f"👤 {user_label}",
         "━━━━━━━━━━━━━━━━",
         f"🎮 تعداد بازی: {games}",
+    ]
+    _kinds_line = format_kind_breakdown(records)
+    if _kinds_line:
+        lines.append(_kinds_line)
+    lines += [
         f"🏆 برد: {wins}",
         f"💔 باخت: {losses}",
     ]

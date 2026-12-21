@@ -65,8 +65,8 @@ def help_punish_kb() -> InlineKeyboardMarkup:
 
 def help_games_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [_h("4.1", "• تاس و مسابقه")],
-        [_h("4.2", "• سایر بازی‌ها و سرگرمی")],
+        [_h("4.1", "• تاس و مسابقه"), _h("4.5", "• مسابقه پنالتی/دارت/...")],
+        [_h("4.2", "• سایر بازی‌ها و سرگرمی"), _h("4.6", "• جوایز و پت")],
         [_h("4.3", "• آمار بازی‌ها"), _h("4.4", "• تنظیمات بازی")],
         [_back("0")],
     ])
@@ -76,6 +76,7 @@ def help_finance_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [_h("8.1", "• موجودی"), _h("8.2", "• شماره کارت")],
         [_h("8.3", "• گزارش و تسویه"), _h("8.4", "• حق واسطه")],
+        [_h("8.5", "• لیگ و فصل"), _h("8.6", "• چالش گروهی")],
         [_back("0")],
     ])
 

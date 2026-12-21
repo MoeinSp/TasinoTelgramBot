@@ -124,6 +124,84 @@ class TelegramGroup(models.Model):
         help_text="اگر خاموش باشد، دستور انتقال موجودی در گروه کار نمی‌کند.",
     )
 
+    # ═══ پورت از باتِ روبیکا (۲۰۲۶-۱۲) ═══════════════════════════════════════
+    # سیستم جوایز گروه — bot/activity_rewards.py · bot/daily_rewards.py · bot/battle_pets.py
+    activity_coins_enabled = models.BooleanField(
+        default=False, verbose_name="سکه فعالیت",
+        help_text="هر چند پیامِ شمرده‌شده یک جایزه‌ی سکه به کیف‌پول همان گروه.",
+    )
+    activity_coin_amount = models.PositiveIntegerField(default=1, verbose_name="مقدار سکه فعالیت")
+    activity_every = models.PositiveIntegerField(default=20, verbose_name="سکه فعالیت: هر چند پیام")
+    activity_daily_cap = models.PositiveIntegerField(default=10, verbose_name="سقف روزانه سکه فعالیت")
+    quiz_enabled = models.BooleanField(
+        default=False, verbose_name="کوئیز رندوم",
+        help_text="کوئیزِ تصادفی در گروه؛ اولین جوابِ درست جایزه می‌گیرد.",
+    )
+    quiz_prize = models.PositiveIntegerField(default=5, verbose_name="جایزه کوئیز")
+    quiz_per_day = models.PositiveSmallIntegerField(default=4, verbose_name="تعداد کوئیز در ساعت")
+    pets_enabled = models.BooleanField(default=False, verbose_name="پت جنگی و دوئل")
+    pet_price_percent = models.PositiveSmallIntegerField(default=100, verbose_name="درصد قیمت فروشگاه پت")
+    daily_reward_enabled = models.BooleanField(
+        default=False, verbose_name="جایزه روزانه",
+        help_text="هر ۲۴ ساعت یک بار سکه از کیف‌پول؛ زنجیره‌ی ۷ روزه.",
+    )
+    daily_reward_amount = models.PositiveIntegerField(default=10, verbose_name="مقدار پایه جایزه روزانه")
+    quests_enabled = models.BooleanField(default=False, verbose_name="ماموریت روزانه")
+    quest_prize = models.PositiveIntegerField(default=3, verbose_name="جایزه هر ماموریت")
+
+    # گردونه — bot/roulette.py
+    roulette_enabled = models.BooleanField(default=False, verbose_name="گردونه روزانه")
+    roulette_wheels = models.JSONField(
+        default=dict, blank=True, verbose_name="تنظیم گردونه‌ها",
+        help_text='مثل {"1": {"min_wager": 15000, "prize_min": 100, "prize_max": 400}}؛ گردونه‌ای که نیست = پیش‌فرض.',
+    )
+
+    # تاس ضریبی پیوی — bot/multiplier_dice.py
+    pv_multiplier_dice_enabled = models.BooleanField(default=False, verbose_name="تاس ضریبی پیوی")
+    pv_multiplier_min_bet = models.BigIntegerField(default=10, verbose_name="حداقل مبلغ تاس ضریبی")
+    pv_multiplier_max_bet = models.BigIntegerField(default=10000, verbose_name="حداکثر مبلغ تاس ضریبی")
+    pv_multiplier_fee_percent = models.PositiveIntegerField(default=10, verbose_name="کارمزد تاس ضریبی (٪)")
+    pv_multiplier_max_rounds = models.PositiveIntegerField(default=5, verbose_name="حداکثر راند تاس ضریبی")
+
+    # لیگ فصلی — bot/league.py
+    league_board_count = models.PositiveSmallIntegerField(
+        default=10, verbose_name="تعداد نمایش جدول لیگ", help_text="۱ تا ۱۰",
+    )
+    league_season_days = models.PositiveSmallIntegerField(
+        default=0, verbose_name="مدت فصل لیگ (روز)",
+        help_text="۰ = هفتگی (شنبه تا جمعه). ۱ تا ۹۰ = فصل دلخواه که از «شروع فصل فعلی» حساب و تکرار می‌شود.",
+    )
+    league_season_anchor = models.DateTimeField(
+        null=True, blank=True, verbose_name="شروع فصل فعلی لیگ",
+        help_text="فقط برای فصل دلخواه؛ ربات بعد از پایان هر فصل خودش جلو می‌برد.",
+    )
+    league_tier_prizes = models.JSONField(
+        default=dict, blank=True, verbose_name="جایزه‌ی دلخواه پله‌های لیگ",
+        help_text='مثل {"1": 100, "5": 2000}؛ پله‌ای که نیست = جایزه‌ی پیش‌فرض. ۰ = بدون جایزه.',
+    )
+
+    # بقیه
+    min_group_bet = models.PositiveIntegerField(
+        default=0, verbose_name="حداقل مبلغ بازی گروهی",
+        help_text="۰ = فقط حداقل سراسری. بازی گروهی زیر این مبلغ یا رایگان شروع نمی‌شود.",
+    )
+    owner_hidden = models.BooleanField(
+        default=False, verbose_name="مخفی بودن مالک در گروه",
+        help_text="با «مالک خاموش»: ربات در گروه نشان نمی‌دهد مالک کیست.",
+    )
+    live_game_lock = models.PositiveSmallIntegerField(
+        default=0,
+        choices=((0, "خاموش"), (1, "قفل وسط بازی"), (2, "قفل وسط بازی +"), (3, "قفل وسط بازی -")),
+        verbose_name="قفل وسط بازی",
+        help_text="فقط وقتی مسابقه‌ی گروه در جریان است: ۱ = فقط ادمین و بازیکنان چت کنند؛ "
+                  "۲ = از بازیکنان هم فقط پیام بازی بماند؛ ۳ = مثل ۲ و بیرون از مسابقه هم پیام نامربوط پاک.",
+    )
+    admin_blocked = models.BooleanField(
+        default=False, db_index=True, verbose_name="مسدود توسط مدیریت",
+        help_text="ربات در این گروه و در پیوی با شناسه‌ی این گروه کار نمی‌کند؛ داده‌ها حفظ می‌شود (bot/group_block.py).",
+    )
+    admin_block_note = models.CharField(max_length=300, blank=True, default="", verbose_name="دلیل مسدودی")
+
     league_enabled = models.BooleanField(
         default=False,
         verbose_name="لیگ شرط",
@@ -677,6 +755,9 @@ class WalletTransaction(models.Model):
         ("bet", "شرط"),
         ("win", "برد"),
         ("fee", "حق واسطه"),
+        ("bonus", "جایزه"),
+        ("pet_shop", "خرید فروشگاه پت"),
+        ("game_note", "یادداشت مسابقه بی‌نتیجه"),
     )
 
     telegram_chat_id = models.BigIntegerField(db_index=True)
@@ -841,9 +922,15 @@ class GroupChallenge(models.Model):
     telegram_chat_id = models.BigIntegerField(db_index=True)
     created_by = models.BigIntegerField(db_index=True)
     challenge_type = models.CharField(max_length=32, choices=TYPES, db_index=True)
-    prize_amount = models.BigIntegerField(default=0)
+    prize_amount = models.BigIntegerField(default=0)                       # نفر اول
+    prize_second = models.BigIntegerField(default=0, verbose_name="جایزه نفر دوم")
+    prize_third = models.BigIntegerField(default=0, verbose_name="جایزه نفر سوم")
     min_games_today = models.PositiveIntegerField(default=0)
     min_wallet = models.BigIntegerField(default=0)
+    min_bet = models.BigIntegerField(
+        default=0, verbose_name="حداقل مبلغ شرط",
+        help_text="شرط‌های کمتر از این در چالش بیشترین شرط/تعداد حساب نمی‌شوند (۰ = همه)",
+    )
     start_at = models.DateTimeField(db_index=True)
     end_at = models.DateTimeField(db_index=True)
     status = models.CharField(max_length=16, choices=STATUS, default="active", db_index=True)
@@ -891,3 +978,247 @@ class GamePlayLog(models.Model):
         indexes = [
             models.Index(fields=["telegram_chat_id", "telegram_user_id", "game_type", "created_at"]),
         ]
+
+
+# ═══ پورت از باتِ روبیکا (۲۰۲۶-۱۲) ═══════════════════════════════════════════
+
+class ActivityProfile(models.Model):
+    """سکه‌ی فعالیت/کوئیز و لولِ هر کاربر در هر گروه (bot/activity_rewards.py)."""
+    telegram_chat_id = models.BigIntegerField()
+    telegram_user_id = models.BigIntegerField()
+    earned_total = models.BigIntegerField(default=0, verbose_name="کل سکه‌ی جایزه")
+    level = models.PositiveSmallIntegerField(default=1)
+    day_key = models.CharField(max_length=10, default="", help_text="YYYY-MM-DD تهران")
+    day_activity = models.PositiveIntegerField(default=0, verbose_name="سکه فعالیت امروز")
+    quiz_wins = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "پروفایل فعالیت"
+        verbose_name_plural = "پروفایل‌های فعالیت"
+        unique_together = (("telegram_chat_id", "telegram_user_id"),)
+        indexes = [models.Index(fields=["telegram_chat_id", "-earned_total"], name="acc_act_chat_earn_idx")]
+
+    def __str__(self):
+        return f"{self.telegram_chat_id}:{self.telegram_user_id} L{self.level}"
+
+
+class QuizRound(models.Model):
+    """یک کوئیزِ ارسال‌شده در گروه؛ یکتا برای (گروه، روز، نوبت) تا دوبار نرود."""
+    STATUS = (("open", "باز"), ("won", "برنده دارد"), ("expired", "بی‌جواب"))
+    telegram_chat_id = models.BigIntegerField()
+    day_key = models.CharField(max_length=10)
+    slot = models.PositiveSmallIntegerField(default=0)
+    question = models.CharField(max_length=400)
+    answers = models.CharField(max_length=400, help_text="جواب‌های قابل قبول، جدا با |")
+    prize = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=10, choices=STATUS, default="open")
+    winner_id = models.BigIntegerField(null=True, blank=True)
+    message_id = models.CharField(max_length=64, blank=True, default="",
+                                  help_text="پیامِ کوئیز؛ بعد از پایانِ وقت پاک و این فیلد خالی می‌شود")
+    asked_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        verbose_name = "کوئیز"
+        verbose_name_plural = "کوئیزها"
+        unique_together = (("telegram_chat_id", "day_key", "slot"),)
+        indexes = [models.Index(fields=["status", "expires_at"], name="acc_quiz_status_exp_idx")]
+
+    def __str__(self):
+        return f"{self.telegram_chat_id} {self.day_key}#{self.slot} {self.status}"
+
+
+class BattlePet(models.Model):
+    """پت جنگیِ هر کاربر در هر گروه (bot/battle_pets.py)."""
+    SPECIES = (("wolf", "گرگ"), ("dragon", "اژدها"), ("robot", "ربات"), ("eagle", "عقاب"), ("lion", "شیر"))
+    telegram_chat_id = models.BigIntegerField()
+    telegram_user_id = models.BigIntegerField()
+    species = models.CharField(max_length=10, choices=SPECIES)
+    name = models.CharField(max_length=32, default="")
+    level = models.PositiveSmallIntegerField(default=1)
+    xp = models.PositiveIntegerField(default=0)
+    weapon = models.PositiveSmallIntegerField(default=0, verbose_name="رده سلاح")
+    armor = models.PositiveSmallIntegerField(default=0, verbose_name="رده زره")
+    charm = models.PositiveSmallIntegerField(default=0, verbose_name="رده طلسم")
+    rating = models.PositiveIntegerField(default=1000, verbose_name="امتیاز رتبه")
+    wins = models.PositiveIntegerField(default=0)
+    losses = models.PositiveIntegerField(default=0)
+    streak = models.PositiveIntegerField(default=0)
+    best_streak = models.PositiveIntegerField(default=0)
+    day_key = models.CharField(max_length=10, default="", help_text="YYYY-MM-DD تهران")
+    day_duels = models.PositiveSmallIntegerField(default=0)
+    day_trainings = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "پت جنگی"
+        verbose_name_plural = "پت‌های جنگی"
+        unique_together = (("telegram_chat_id", "telegram_user_id"),)
+        indexes = [models.Index(fields=["telegram_chat_id", "-rating"], name="acc_pet_chat_rating_idx")]
+
+    def __str__(self):
+        return f"{self.telegram_chat_id}:{self.telegram_user_id} {self.species} L{self.level}"
+
+
+class DailyBonus(models.Model):
+    """جایزه‌ی روزانه‌ی هر کاربر در هر گروه: آخرین دریافت و زنجیره (bot/daily_rewards.py)."""
+    telegram_chat_id = models.BigIntegerField()
+    telegram_user_id = models.BigIntegerField()
+    last_claim_at = models.DateTimeField(null=True, blank=True)
+    streak = models.PositiveIntegerField(default=0, verbose_name="روزهای پیاپی")
+    best_streak = models.PositiveIntegerField(default=0)
+    total_claims = models.PositiveIntegerField(default=0)
+    total_paid = models.BigIntegerField(default=0)
+
+    class Meta:
+        verbose_name = "جایزه روزانه"
+        verbose_name_plural = "جایزه‌های روزانه"
+        unique_together = (("telegram_chat_id", "telegram_user_id"),)
+
+    def __str__(self):
+        return f"{self.telegram_chat_id}:{self.telegram_user_id} streak {self.streak}"
+
+
+class DailyQuest(models.Model):
+    """ماموریت‌های امروزِ یک کاربر؛ quests = [{"k", "need", "have", "done"}]."""
+    telegram_chat_id = models.BigIntegerField()
+    telegram_user_id = models.BigIntegerField()
+    day_key = models.CharField(max_length=10, help_text="YYYY-MM-DD تهران")
+    quests = models.JSONField(default=list)
+    bonus_paid = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "ماموریت روزانه"
+        verbose_name_plural = "ماموریت‌های روزانه"
+        unique_together = (("telegram_chat_id", "telegram_user_id", "day_key"),)
+        indexes = [models.Index(fields=["day_key"], name="acc_quest_day_idx")]
+
+    def __str__(self):
+        return f"{self.telegram_chat_id}:{self.telegram_user_id} {self.day_key}"
+
+
+class RouletteDailySpin(models.Model):
+    """یک چرخشِ گردونه در روز برای هر کاربر در هر گروه (bot/roulette.py)."""
+    telegram_chat_id = models.BigIntegerField(db_index=True)
+    telegram_user_id = models.BigIntegerField(db_index=True)
+    day_key = models.CharField(max_length=10, db_index=True, help_text="YYYY-MM-DD تهران")
+    wheel = models.PositiveSmallIntegerField(default=1)
+    prize_amount = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "چرخش گردونه روزانه"
+        verbose_name_plural = "چرخش‌های گردونه روزانه"
+        unique_together = (("telegram_chat_id", "telegram_user_id", "day_key"),)
+        indexes = [models.Index(fields=["telegram_chat_id", "day_key"], name="acc_rou_chat_day_idx")]
+
+    def __str__(self):
+        return f"{self.telegram_chat_id}:{self.telegram_user_id}:{self.day_key}"
+
+
+class MultiplierDiceGame(models.Model):
+    """تاریخچه و نتیجه‌ی بازیِ تاس ضریبی در پیوی (bot/multiplier_dice.py)."""
+    telegram_chat_id = models.BigIntegerField()
+    telegram_user_id = models.BigIntegerField()
+    # شناسه‌ی ردیفِ «ورودی تاس ضریبی» — یکتا؛ ثبتِ نتیجه را idempotent می‌کند
+    bet_tx_id = models.BigIntegerField(null=True, blank=True)
+    bet_amount = models.BigIntegerField(default=0)
+    rounds = models.PositiveSmallIntegerField(default=1)
+    dice_values = models.JSONField(default=list)
+    total_score = models.IntegerField(default=0)
+    average_score = models.FloatField(default=0.0)
+    result = models.CharField(max_length=16)  # win / lose / tie / timeout / refund
+    payout = models.BigIntegerField(default=0)
+    fee_amount = models.BigIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تاس ضریبی"
+        verbose_name_plural = "تاس‌های ضریبی"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["telegram_chat_id", "telegram_user_id", "created_at"], name="acc_mult_chat_user_idx"),
+            models.Index(fields=["telegram_chat_id", "created_at"], name="acc_mult_chat_time_idx"),
+        ]
+        constraints = [models.UniqueConstraint(fields=["bet_tx_id"], name="acc_mult_bet_tx_uniq")]
+
+    def __str__(self):
+        return f"{self.telegram_chat_id}:{self.telegram_user_id} {self.result} {self.bet_amount}"
+
+
+class GlobalBan(models.Model):
+    """بن سراسری — کاربر از همه‌ی گروه‌های ربات بیرون انداخته می‌شود (bot/global_ban.py)."""
+    STATUS_BAN_PENDING = "ban_pending"
+    STATUS_BANNED = "banned"
+    STATUS_UNBAN_PENDING = "unban_pending"
+    STATUS = (
+        (STATUS_BAN_PENDING, "در صف بن"),
+        (STATUS_BANNED, "بن شده"),
+        (STATUS_UNBAN_PENDING, "در صف برداشتن"),
+    )
+    telegram_user_id = models.BigIntegerField(unique=True, verbose_name="شناسه کاربر")
+    status = models.CharField(max_length=16, choices=STATUS, default=STATUS_BAN_PENDING, db_index=True)
+    reason = models.CharField(max_length=300, blank=True, default="", verbose_name="دلیل")
+    banned_by = models.BigIntegerField(null=True, blank=True, verbose_name="توسط")
+    chats = models.JSONField(default=list, blank=True, verbose_name="گروه‌هایی که بن شده")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "بن سراسری"
+        verbose_name_plural = "بن‌های سراسری"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.telegram_user_id} ({self.status})"
+
+
+class WarningLog(models.Model):
+    """
+    هر اخطار (دستی یا خودکارِ قفل) یک ردیف (bot/warn_log.py). «حذف اخطار» ردیف را پاک نمی‌کند،
+    فقط removed_at می‌خورد — تا «اخطار ها» سابقه‌ی حذف‌شده‌ها را هم نشان دهد.
+    """
+    SOURCE_MANUAL = "manual"
+    SOURCE_LOCK = "lock"
+    telegram_chat_id = models.BigIntegerField()
+    telegram_user_id = models.BigIntegerField()
+    admin_id = models.BigIntegerField(null=True, blank=True)
+    reason = models.CharField(max_length=200, blank=True, default="")
+    source = models.CharField(max_length=16, default=SOURCE_MANUAL)
+    count_after = models.PositiveSmallIntegerField(null=True, blank=True)
+    max_at_time = models.PositiveSmallIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removed_by = models.BigIntegerField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "سابقه اخطار"
+        verbose_name_plural = "سابقه اخطارها"
+        indexes = [models.Index(fields=["telegram_chat_id", "telegram_user_id", "-created_at"],
+                                name="acc_warnlog_member_idx")]
+
+    def __str__(self):
+        return f"{self.telegram_chat_id}:{self.telegram_user_id}:{self.reason or self.source}"
+
+
+class AdminGameCancel(models.Model):
+    """هر بار که ادمین/مالک بازی‌ها را لغو می‌کند — برای گزارش (bot/cancel_all_games.py)."""
+    telegram_chat_id = models.BigIntegerField(db_index=True)
+    admin_id = models.BigIntegerField(db_index=True)
+    source = models.CharField(max_length=32, blank=True, default="", verbose_name="دستور")
+    game_no = models.BigIntegerField(null=True, blank=True)
+    players = models.JSONField(default=list, blank=True)
+    entry = models.BigIntegerField(default=0, verbose_name="ورودی هر نفر")
+    paid = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = "لغو بازی توسط ادمین"
+        verbose_name_plural = "لغو بازی‌ها توسط ادمین"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.telegram_chat_id} | {self.admin_id} | {self.game_no}"

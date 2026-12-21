@@ -4,7 +4,7 @@ from datetime import timedelta
 import jdatetime
 from asgiref.sync import sync_to_async
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from django.db.models import Count, Sum
+from django.db.models import Count, F, Sum
 from django.utils import timezone
 
 from account.models import AdminAccounting, AdminActivitySession, TelegramGroupMember, WalletTransaction
@@ -164,7 +164,7 @@ def _session_challenge_stats(chat_id, admin_id, start, end) -> dict:
         created_at__gte=start,
         created_at__lt=end,
     ).exclude(status="cancelled")
-    agg = qs.aggregate(n=Count("id"), total=Sum("prize_amount"))
+    agg = qs.aggregate(n=Count("id"), total=Sum(F("prize_amount") + F("prize_second") + F("prize_third")))
     return {
         "challenge_count": int(agg["n"] or 0),
         "challenge_prize_total": int(agg["total"] or 0),

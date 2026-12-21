@@ -96,6 +96,9 @@ def with_game_id(
     return f"{text} · آیدی بازی {int(game_no)}"[:250]
 
 
+NO_REWARD_MARKER = "بدون امتیاز"
+
+
 @sync_to_async
 def allocate_game_no(chat_id: int) -> int:
     """شماره یکتای ترتیبی بازی در این گروه."""
@@ -307,10 +310,13 @@ def charge_pv_invite_bets(
     invite_id: str,
     game_no: int | None = None,
     description: str = "ورودی مسابقه پیوی",
+    record_challenge: bool = True,
 ) -> str:
     """
     کسر اتمیک ورودی هر دو بازیکن برای یک دعوت پیوی.
     خروجی: "charged" | "already"
+    record_challenge=False (پورت روبیکا): چالش هم مثلِ لیگ بعد از «بردِ عادی» ثبت می‌شود، نه موقعِ
+    کسرِ ورودی — تساوی، تایم‌اوت و لغو امتیازِ چالش نمی‌دهند.
     """
     from account.models import WalletTransaction
 
@@ -357,13 +363,14 @@ def charge_pv_invite_bets(
                 ),
             )
 
-    for uid, _ in players:
-        try:
-            from bot.challenges import record_bet_silent
-            # لیگ بعد از نتیجه قطعی بازی پیوی ثبت می‌شود (نه موقع کسر ورودی)
-            record_bet_silent(cid, uid, amount, for_league=False)
-        except Exception:
-            pass
+    if record_challenge:
+        for uid, _ in players:
+            try:
+                from bot.challenges import record_bet_silent
+                # لیگ بعد از نتیجه قطعی بازی پیوی ثبت می‌شود (نه موقع کسر ورودی)
+                record_bet_silent(cid, uid, amount, for_league=False)
+            except Exception:
+                pass
     return "charged"
 
 
@@ -495,12 +502,20 @@ def settle_dice_game_wallets(
     game_no: int | None = None,
     winner_payouts: dict | None = None,
     record_league: bool = True,
+    counts_for_rewards: bool | None = None,
 ) -> bool:
     """تسویه اتمیک شرط بازی — بدون ثبت چالش داخل تراکنش کیف.
 
     winner_payouts: اختیاری — {user_id: مبلغ} برای چند برندهٔ مساوی.
     record_league: تساوی → False تا حجم لیگ حساب نشود.
+    counts_for_rewards (پورت روبیکا): آیا این بازی در چالش، لیگ و شرطِ گردونه حساب شود؟ فقط
+      برای بردِ قطعی که همه پرتاب کرده‌اند True است؛ وگرنه پول طبقِ روال تسویه می‌شود ولی
+      هیچ امتیازی ثبت نمی‌شود و برد با برچسبِ «بدون امتیاز» ذخیره می‌شود.
+      None = سازگاری با فراخوانیِ قدیمی (همان record_league).
     """
+    if counts_for_rewards is None:
+        counts_for_rewards = bool(record_league)
+    counts_for_rewards = bool(counts_for_rewards)
     entry_amount = int(entry_amount)
     players = []
     seen = set()
@@ -539,20 +554,21 @@ def settle_dice_game_wallets(
             wm = _get_or_create_member(chat_id, wid)
             wm.point = (wm.point or 0) + wamt
             wm.save(update_fields=["point"])
+            win_base = "برد مسابقه گروهی" if len(payouts) == 1 else "برد اشتراکی مسابقه گروهی"
+            if not counts_for_rewards:
+                win_base = f"{win_base} ({NO_REWARD_MARKER})"
             _log_tx(
                 chat_id, wid, "win", wamt, wm.point,
-                description=with_game_id(
-                    "برد مسابقه گروهی" if len(payouts) == 1 else "برد اشتراکی مسابقه گروهی",
-                    game_no,
-                ),
+                description=with_game_id(win_base, game_no),
             )
 
-    for uid in players:
-        try:
-            from bot.challenges import record_bet_silent
-            record_bet_silent(chat_id, uid, entry_amount, for_league=record_league)
-        except Exception:
-            pass
+    if counts_for_rewards:
+        for uid in players:
+            try:
+                from bot.challenges import record_bet_silent
+                record_bet_silent(chat_id, uid, entry_amount, for_league=record_league)
+            except Exception:
+                pass
     return True
 
 

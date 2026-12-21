@@ -263,6 +263,15 @@ async def resolve_unban_target_id(bot: Bot, chat_id: int, raw: str) -> int | Non
 
 # ─── user_mention ─────────────────────────────────────────────────────────────
 
+def _clean_display_name(name):
+    """اسمِ توهین‌آمیزِ پروفایل/لقب در منشن‌های ربات → «کاربر» (پورت از روبیکا)."""
+    try:
+        from bot.profanity import clean_display_name
+        return clean_display_name(name)
+    except Exception:
+        return name
+
+
 @sync_to_async
 def _get_member_name(chat_id: int, user_id: int) -> Optional[str]:
     from account.models import TelegramGroupMember
@@ -281,12 +290,13 @@ async def user_mention(user_id: int, chat_id: int = 0,
         name = await _get_member_name(chat_id, user_id)
     if not name:
         name = fallback or str(user_id)
+    name = _clean_display_name(name)
     return f'<a href="tg://user?id={user_id}">{html.escape(name)}</a>'
 
 
 async def user_mention_from_msg(message: Message) -> str:
     u = message.from_user
-    name = u.full_name or str(u.id)
+    name = _clean_display_name(u.full_name or str(u.id))
     return f'<a href="tg://user?id={u.id}">{html.escape(name)}</a>'
 
 
@@ -296,6 +306,7 @@ async def user_mention_id(user_id: int, bot: Bot, chat_id: int) -> str:
         name = member.user.full_name or str(user_id)
     except Exception:
         name = str(user_id)
+    name = _clean_display_name(name)
     return f'<a href="tg://user?id={user_id}">{html.escape(name)}</a>'
 
 
@@ -465,6 +476,14 @@ def is_allowed_under_game_chat_lock(text: str | None, *, has_dice: bool = False,
     # پرتاب تاس متنی
     if raw == "تاس" or raw.startswith("تاس"):
         return True
+    # پرتابِ مسابقه‌ی پنالتی/دارت/… («پنالتی» / «دارت 3»)
+    try:
+        from bot import game_kinds as _gk
+        p = _gk.parse_command(raw)
+        if p and p.get("action") in ("throw", "start", "start_pv"):
+            return True
+    except Exception:
+        pass
     return False
 
 
@@ -933,7 +952,8 @@ def db_register_member(chat_id: int, user_id: int, name: str = ""):
         defaults={"group": grp}
     )
     if created and name and not m.alias:
-        m.alias = name[:255]
+        from bot.profanity import clean_name
+        m.alias = (clean_name(name) or "")[:255]
         m.save(update_fields=["alias"])
     return m
 
@@ -946,7 +966,8 @@ def db_set_alias(chat_id: int, user_id: int, alias: str):
         telegram_chat_id=chat_id, telegram_user_id=user_id,
         defaults={"group": grp}
     )
-    m.alias = alias[:255]
+    from bot.profanity import clean_name
+    m.alias = (clean_name(alias) or "")[:255] if alias else ""
     m.save(update_fields=["alias"])
 
 
@@ -1285,6 +1306,7 @@ LOCK_MAP = {
     "نظرسنجی": "poll",
     "اینلاین": "via_bot",
     "مدیا بازی": "game",
+    "اسپم": "spam",
 }
 
 # نام نمایشی هر قفل (کلید انگلیسی ← برچسب فارسی)
@@ -1309,11 +1331,12 @@ LOCK_NAMES = {
     "poll": "نظرسنجی",
     "via_bot": "اینلاین",
     "game": "مدیا بازی",
+    "spam": "اسپم",
 }
 
 # ترتیب اولویت نمایش و پنل (مهم‌ترین‌ها بالاتر)
 LOCK_ORDER = [
-    "link", "forward", "username",
+    "link", "forward", "username", "spam",
     "gif", "photo", "video", "sticker", "voice", "video_note",
     "audio", "document", "media",
     "contact", "location", "poll", "via_bot", "game",
@@ -1472,6 +1495,14 @@ def db_update_card(chat_id: int, user_id: int, card_number: str, card_name: str,
     return f"✅ کارت ذخیره شد:\n💳 <code>{card_number}</code>\n👤 به نام: {card_name}"
 
 
+def _owner_is_hidden(chat_id) -> bool:
+    try:
+        from bot.owner_privacy import is_hidden
+        return is_hidden(chat_id)
+    except Exception:
+        return False
+
+
 @sync_to_async
 def db_get_card(chat_id: int, user_id: int, role: str) -> str:
     """role: 'owner' | 'admin' | 'member'"""
@@ -1499,7 +1530,7 @@ def db_get_card(chat_id: int, user_id: int, role: str) -> str:
     if role in ("owner", "admin"):
         lines = [
             "💳 <b>اطلاعات حساب بانکی</b>",
-            f"{'👑 مالک گروه' if role == 'owner' else '🛡️ ادمین'}",
+            f"{'👑 مالک گروه' if role == 'owner' and not _owner_is_hidden(chat_id) else '🛡️ ادمین'}",
             "┄┄┄┄┄┄┄┄┄┄┄┄┄",
             "لطفاً جهت واریز از شماره‌های زیر استفاده کنید:\n",
         ]

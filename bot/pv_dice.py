@@ -12,6 +12,7 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton as IKB, InlineKeyboardMarkup
+_IKB = IKB
 from asgiref.sync import sync_to_async
 
 from bot.dice_game import (
@@ -36,6 +37,34 @@ logger = logging.getLogger(__name__)
 INVITE_TTL = 60            # مهلت قبول/رد — ۱ دقیقه
 MOVE_TTL = 180            # مهلت هر حرکت
 MOVE_WARN_AT = 60         # اخطار یک دقیقه مانده
+# مرحله‌ی «تاس تعیین» (پورت روبیکا): ۱ دقیقه، اخطار ۳۰ ثانیه مانده — قبلاً مثل بقیه ۳ دقیقه بود
+QUAL_TTL = 60
+QUAL_WARN_AT = 30
+RESTART_GRACE_SEC = 60    # بعد از ری‌استارت، مهلتِ تمام‌شده حداقل یک دقیقه تمدید می‌شود
+
+
+def _is_rps(game) -> bool:
+    return (game or {}).get("kind") == "rps"
+
+
+def _move_ttl(game) -> int:
+    st = (game or {}).get("status")
+    if st == "qualifying":
+        return QUAL_TTL
+    if st == "playing" and _is_rps(game):
+        from bot import pv_rps as _rps
+        return _rps.MOVE_TTL
+    return MOVE_TTL
+
+
+def _warn_at(game) -> int:
+    st = (game or {}).get("status")
+    if st == "qualifying":
+        return QUAL_WARN_AT
+    if st == "playing" and _is_rps(game):
+        from bot import pv_rps as _rps
+        return _rps.WARN_AT
+    return MOVE_WARN_AT
 MIN_BET = 5
 
 
@@ -176,6 +205,18 @@ def _soft_timeout_applies(game: dict, soft: bool) -> bool:
     return False
 
 
+def _game_kind(obj) -> str:
+    """نوعِ بازیِ یک بازی/دعوتِ پیوی (قدیمی‌ها «تاس»)."""
+    from bot import game_kinds as _gk
+    return _gk.kind_of_game(obj)
+
+
+def _kbot(bot, obj):
+    """bot ای که متنِ پیام‌ها را برای بازیِ همین دعوت/بازی محلی می‌کند (تاس → پنالتی، 🎲 → ⚽)."""
+    from bot import game_kinds as _gk
+    return _gk.KindBot.wrap(bot, _game_kind(obj))
+
+
 def _other_player(players, uid):
     try:
         su = int(uid)
@@ -267,9 +308,10 @@ def _invite_signature(
     bet_mode: str,
     fee_percent: int,
     group_msg_id: int | None = None,
+    kind: str = "dice",
 ) -> str:
     del group_msg_id  # فقط برای API سازگار؛ در امضا نیست (جلوگیری از دوباره‌کاری)
-    return "|".join([
+    parts = [
         str(int(group_id)),
         str(int(challenger_id)),
         str(int(target_id)),
@@ -277,7 +319,10 @@ def _invite_signature(
         "1" if has_bet else "0",
         str(bet_mode or ""),
         str(int(fee_percent)),
-    ])
+    ]
+    if kind and kind != "dice":
+        parts.append(kind)
+    return "|".join(parts)
 
 
 def _forget_invite_sig(invite_id: str, inv: dict | None = None) -> None:
@@ -601,16 +646,32 @@ def _heal_restored_games() -> None:
             continue
         if ra == rb:
             game["qual_rolls"] = {}
-            game["move_deadline"] = time.time() + MOVE_TTL
+            game["move_deadline"] = time.time() + _move_ttl(game)
             game["warned"] = False
             changed = True
             continue
         setter = a if ra > rb else b
         game["round_setter"] = setter
         game["status"] = "awaiting_rounds"
-        game["move_deadline"] = time.time() + MOVE_TTL
+        game["move_deadline"] = time.time() + _move_ttl(game)
         game["warned"] = False
         changed = True
+    if changed:
+        _persist_pv_state()
+
+
+def _extend_deadlines_after_restart() -> None:
+    """ربات چند ده ثانیه (دیپلوی/ری‌استارت) خاموش بود؛ بازیکنی که مهلتش در همین فاصله تمام
+    شده نباید بلافاصله ببازد — حداقل یک دقیقه‌ی دیگر وقت دارد (پورت روبیکا)."""
+    now = time.time()
+    changed = False
+    for game in GAMES.values():
+        if not isinstance(game, dict) or game.get("status") in ("finished", "cancelled"):
+            continue
+        if float(game.get("move_deadline") or 0) < now + RESTART_GRACE_SEC:
+            game["move_deadline"] = now + RESTART_GRACE_SEC
+            game["warned"] = False
+            changed = True
     if changed:
         _persist_pv_state()
 
@@ -654,6 +715,7 @@ def _load_pv_state() -> None:
             AWAITING_CUSTOM_DICE.clear()
             AWAITING_CUSTOM_DICE.update({int(k): v for k, v in custom.items()})
         _heal_restored_games()
+        _extend_deadlines_after_restart()
         _rebuild_busy_from_live_games()
         _heal_orphan_busy_locks()
         if GAMES or INVITES:
@@ -884,22 +946,22 @@ def parse_pv_start_command(text: str) -> dict | None:
         parts = parts[:-1]
     if len(parts) < 2:
         return None
-    try:
-        total_players = int(parts[1])
-    except ValueError:
+    nums_raw = parts[1:]
+    if not nums_raw[0].isdigit():
         return None
-    if total_players != 2:
+    if len(nums_raw) > 2:
+        return {"error": "bad_bet"}
+    if not all(x.isdigit() for x in nums_raw):
+        return {"error": "bad_bet"}
+    # پیوی همیشه دونفره است؛ «2» اختیاری: «شروع 100 پیوی» = «شروع 2 100 پیوی» (پورت روبیکا)
+    from bot.game_kinds import pv_players_and_bet
+    pb = pv_players_and_bet([int(x) for x in nums_raw])
+    if int(pb["players"]) != 2:
         return {"error": "pv_only_2"}
-    bet_amount = 0
-    has_bet = False
-    if len(parts) >= 3:
-        try:
-            bet_amount = int(parts[2])
-            has_bet = True
-        except ValueError:
-            return {"error": "bad_bet"}
-        if bet_amount < MIN_BET:
-            return {"error": "min_bet"}
+    bet_amount = int(pb["bet"])
+    has_bet = bool(pb["has_bet"])
+    if has_bet and bet_amount < MIN_BET:
+        return {"error": "min_bet"}
     return {
         "total_players": 2,
         "bet_amount": bet_amount,
@@ -1211,8 +1273,11 @@ async def admin_cancel_pv_in_group(
     group_id: int,
     *,
     player_id: int | None = None,
+    admin_id: int | None = None,
 ) -> str:
-    """لغو بازی/دعوت پیوی فعال در گروه (بازگشت ورودی در صورت کسر)."""
+    """لغو بازی/دعوت پیوی فعال در گروه (بازگشت ورودی در صورت کسر).
+
+    admin_id: لغو در AdminGameCancel ثبت و به مالکِ گروه گزارش می‌شود (bot/cancel_all_games.py)."""
     games = find_group_active_pv_games(group_id, player_id=player_id)
     if len(games) > 1:
         return (
@@ -1226,8 +1291,11 @@ async def admin_cancel_pv_in_group(
             pm_msg = "مسابقه توسط مدیر گروه لغو شد؛ ورودی به کیف پول برمی‌گردد."
         else:
             pm_msg = "مسابقه توسط مدیر گروه لغو شد."
+        from bot import cancel_all_games as _audit
+        audit_item = _audit.game_item(game)
         await _cancel_game_refund(bot, game_id, pm_msg)
         _persist_pv_state()
+        await _audit.report(bot, int(group_id), admin_id, [audit_item], _audit.SOURCE_SINGLE)
         return "✅ مسابقه پیوی لغو شد و به بازیکنان اطلاع داده شد."
 
     invites = find_group_pending_pv_invites(group_id, player_id=player_id)
@@ -1461,6 +1529,12 @@ def _heal_orphan_busy_locks() -> None:
 
 def user_busy_label(user_id: int) -> str | None:
     """برچسب کوتاه وضعیت قفل کاربر — دعوت‌شونده تا قبول آزاد است؛ حین accepting هر دو قفل‌اند."""
+    try:   # تاس ضریبی (پورت روبیکا): فقط ۱ بازی همزمان
+        from bot.multiplier_dice import is_in_active_multiplier_game
+        if is_in_active_multiplier_game(user_id):
+            return "multiplier"
+    except Exception:
+        pass
     busy = user_busy(user_id)
     if not busy:
         return None
@@ -1573,6 +1647,7 @@ def pv_busy_short_title(code: str) -> str:
         "awaiting_rounds": "مسابقه پیوی — انتخاب تعداد راند",
         "playing": "مسابقه پیوی — در حال انجام",
         "game": "مسابقه پیوی فعال",
+        "multiplier": "تاس ضریبی — در حال انجام",
     }.get(code or "", "مسابقه پیوی فعال")
 
 
@@ -1640,6 +1715,9 @@ def format_pv_busy_message(
     elif code == "playing":
         body = f"🎲 مسابقه پیوی{with_opp} — در حال انجام"
         tip = "اول بازی فعلی را در پیوی ربات تمام کنید."
+    elif code == "multiplier":
+        body = "🎲 تاس ضریبی — در حال انجام"
+        tip = "اول تاس ضریبی را در پیوی ربات تمام کنید («تاس» یا «همه»)."
     else:
         body = f"🎲 مسابقه پیوی{with_opp} فعال" if with_opp else "🎲 مسابقه پیوی فعال"
         tip = "اول بازی فعلی را تمام کنید."
@@ -1708,6 +1786,12 @@ def _game_roll_kb(
     for_uid: int | None = None,
     game: dict | None = None,
 ) -> InlineKeyboardMarkup:
+    from bot import game_kinds as _gk
+    _kind = _game_kind(game if game is not None else GAMES.get(game_id))
+
+    def IKB(*, text, callback_data):      # برچسب‌ها برای بازی‌های دیگر: «تاس 3» → «ضربه 3»
+        return _IKB(text=_gk.localize(text, _kind), callback_data=callback_data)
+
     # نوبت آخر با محدودیت: فقط همه باقی‌مانده
     if actions_left == 1 and remaining > 1:
         rows = [[IKB(text=f"🎲 تاس {remaining}", callback_data=f"pvd:roll:{game_id}:{remaining}")]]
@@ -1748,6 +1832,18 @@ def _game_roll_kb(
     return _kb(rows)
 
 
+def _rps_kb(game_id: str) -> InlineKeyboardMarkup:
+    from bot.button_emoji import btn
+    return _kb([
+        [
+            btn("سنگ", "rps_rock", callback_data=f"pvd:rps:{game_id}:r"),
+            btn("کاغذ", "rps_paper", callback_data=f"pvd:rps:{game_id}:p"),
+            btn("قیچی", "rps_scissors", callback_data=f"pvd:rps:{game_id}:s"),
+        ],
+        [_IKB(text="📊 وضعیت بازی", callback_data=f"pvd:st:{game_id}")],
+    ])
+
+
 def _rounds_prompt_kb(game_id: str) -> InlineKeyboardMarkup:
     return _kb([
         [IKB(text="↩️ بازگشت به بازی", callback_data=f"pvd:back:{game_id}")],
@@ -1758,6 +1854,8 @@ def _rounds_prompt_kb(game_id: str) -> InlineKeyboardMarkup:
 def _roll_kb_for(game: dict, for_uid: int | None = None) -> InlineKeyboardMarkup:
     gid = game["id"]
     st = game.get("status")
+    if st == "playing" and _is_rps(game):
+        return _rps_kb(gid)
     if st == "qualifying":
         return _game_roll_kb(gid, allow_custom=False, for_uid=for_uid, game=game)
     if st == "awaiting_rounds":
@@ -2151,9 +2249,13 @@ async def handle_pv_chat_setting_command(message, bot: Bot) -> bool:
 async def create_invite(bot: Bot, *, group_id: int, challenger_id: int, target_id: int,
                         bet_amount: int, has_bet: bool, bet_mode: str, fee_percent: int,
                         group_msg_id: int | None, challenger_name: str, target_name: str,
-                        via_search: bool = False, deliver: bool = True) -> str:
+                        via_search: bool = False, deliver: bool = True, kind: str = "dice") -> str:
+    from bot import game_kinds as _gk
+    kind = kind if kind in _gk.KINDS else _gk.DICE
+    bot = _gk.KindBot.wrap(bot, kind)          # «چالش تاس پیوی» → «چالش پنالتی پیوی» …
     # جلوگیری از ساخت/ارسال دوباره همان دعوت (هندلر دوبل یا race).
     sig = _invite_signature(
+        kind=kind,
         group_id=int(group_id),
         challenger_id=int(challenger_id),
         target_id=int(target_id),
@@ -2220,6 +2322,7 @@ async def create_invite(bot: Bot, *, group_id: int, challenger_id: int, target_i
             "challenger_msg_id": None,
             "target_msg_id": None,
             "via_search": bool(via_search),
+            "kind": kind,
             "_sig": sig,
         }
         inv = INVITES[invite_id]
@@ -2494,6 +2597,11 @@ async def handle_callback(call, bot: Bot) -> bool:
 
     await call.answer()
 
+    if len(parts) >= 3:
+        _obj = GAMES.get(parts[2]) or INVITES.get(parts[2])
+        if _obj is not None:
+            bot = _kbot(bot, _obj)
+
     if action == "can" and len(parts) >= 3:
         return await _cancel_invite(bot, call.from_user.id, parts[2], message=call.message)
     if action == "rej" and len(parts) >= 3:
@@ -2539,6 +2647,11 @@ async def handle_callback(call, bot: Bot) -> bool:
         return await _handle_chat_help(bot, call.from_user.id, parts[2])
     if action == "blk" and len(parts) >= 3:
         return await _handle_chat_block(bot, call.from_user.id, parts[2])
+    if action == "rps" and len(parts) >= 4:
+        from bot import pv_rps as _rps
+        if parts[3] not in _rps.CHOICES:
+            return True
+        return await _rps_pick(bot, call.from_user.id, parts[2], parts[3])
     if action == "rm" and len(parts) >= 3:
         return await _handle_rematch(bot, call.from_user.id, parts[2], double=False)
     if action == "dbl" and len(parts) >= 3:
@@ -2650,6 +2763,7 @@ async def _accept_invite(bot: Bot, user_id: int, invite_id: str) -> bool:
             if not inv or inv.get("status") != "pending":
                 await send_private(bot, user_id, "این دعوت منقضی یا بسته شده است.")
                 return True
+            bot = _kbot(bot, inv)
             if int(user_id) != int(inv["target_id"]):
                 return True
             if time.time() > float(inv["expires_at"]):
@@ -2760,6 +2874,7 @@ async def _accept_invite(bot: Bot, user_id: int, invite_id: str) -> bool:
                         invite_id=invite_id,
                         game_no=game_no,
                         description="ورودی مسابقه پیوی",
+                        record_challenge=False,      # چالش فقط بعد از بردِ عادی (پورت روبیکا)
                     )
                     if result == "already":
                         print(
@@ -2802,6 +2917,8 @@ async def _accept_invite(bot: Bot, user_id: int, invite_id: str) -> bool:
                 "fee_amount": inv["fee_amount"],
                 "paid": bool(inv["has_bet"] and entry > 0),
                 "invite_id": invite_id,
+                "kind": _game_kind(inv),
+                "rewards_on_finish": True,           # چالش + لیگ بعد از نتیجه‌ی قطعی
                 "status": "qualifying",
                 "qual_rolls": {},
                 "totals": {p: 0 for p in players},
@@ -2811,7 +2928,7 @@ async def _accept_invite(bot: Bot, user_id: int, invite_id: str) -> bool:
                 "turn": None,
                 "round_setter": None,
                 "total_rounds": 0,
-                "move_deadline": time.time() + MOVE_TTL,
+                "move_deadline": time.time() + QUAL_TTL,
                 "warned": False,
                 "mode_label": inv["mode_label"],
                 "via_search": bool(inv.get("via_search")),
@@ -2832,11 +2949,14 @@ async def _accept_invite(bot: Bot, user_id: int, invite_id: str) -> bool:
             )
             if inv["has_bet"]:
                 start_text += f"💳 ورودی کسر شد: {entry:,} واحد\n"
+            _next_ttl = 60 if game.get("kind") == "rps" else MOVE_TTL
+            _next_ttl_txt = "1 دقیقه" if _next_ttl == 60 else f"{_next_ttl // 60} دقیقه"
             start_text += (
                 "\nمرحله ۱: هر دو یک تاس تعیین بزنید.\n"
                 "می‌توانید دکمه بزنید یا بنویسید: <code>تاس</code>\n"
                 "کسی که تاس بالاتر آورد، تعداد راند را انتخاب می‌کند.\n"
-                f"⏱ مهلت هر حرکت: {MOVE_TTL // 60} دقیقه — اگر نزنید بازنده‌اید."
+                f"⏱ مهلت تاس تعیین: {QUAL_TTL} ثانیه (نزدن = لغو و بازگشت ورودی)\n"
+                f"⏱ بعد از شروع راندها هر حرکت: {_next_ttl_txt} — نزدن = باخت."
             )
             if _game_chat_on(game):
                 start_text += (
@@ -2881,7 +3001,7 @@ async def _move_watchdog(bot: Bot, game_id: str) -> None:
             now = time.time()
             deadline = float(game.get("move_deadline") or 0)
             left = deadline - now
-            if left <= MOVE_WARN_AT and not game.get("warned") and left > 0:
+            if left <= _warn_at(game) and not game.get("warned") and left > 0:
                 soft = False
                 try:
                     soft = await get_pv_soft_timeout(game.get("group_id"))
@@ -2893,24 +3013,46 @@ async def _move_watchdog(bot: Bot, game_id: str) -> None:
                     targets = _qual_missing_players(game)
                 elif game["status"] == "awaiting_rounds":
                     targets = [game.get("round_setter")]
+                elif game["status"] == "playing" and _is_rps(game):
+                    # راندبه‌راند: فقط کسی که هنوز انتخاب نکرده هشدار بگیرد
+                    from bot import pv_rps as _rps
+                    targets = [int(x) for x in _rps.pending_pickers(game.get("rps") or {}, game["players"])]
                 elif game["status"] == "playing":
                     turn = game.get("turn")
                     targets = [turn] if turn else list(game["players"])
-                warn_text = (
-                    "⏰ یک دقیقه تا پایان نوبت شما مانده!\n"
-                    "اگر حرکت نکنید بازی لغو می‌شود."
-                    if soft_now
-                    else
-                    "⏰ یک دقیقه تا پایان نوبت شما مانده!\n"
-                    "اگر حرکت نکنید بازنده می‌شوید."
-                )
+                _left = _warn_at(game)
+                _left_txt = f"{_left} ثانیه" if _left < 60 else ("یک دقیقه" if _left == 60 else f"{_left // 60} دقیقه")
+                kbot = _kbot(bot, game)
+                if game["status"] == "qualifying":
+                    # تعیین باخت ندارد (پورت روبیکا) — متن هشدار هم نباید بترساند
+                    warn_text = (
+                        f"⏰ کمتر از {_left_txt} تا پایان مهلت تاس تعیین مانده!\n"
+                        "اگر نزنید بازی لغو و ورودی برمی‌گردد."
+                    )
+                elif game["status"] == "awaiting_rounds":
+                    warn_text = (
+                        f"⏰ کمتر از {_left_txt} تا پایان مهلت انتخاب تعداد راند مانده!\n"
+                        "اگر عدد راند را ننویسید بازی لغو و ورودی برمی‌گردد."
+                    )
+                elif _is_rps(game):
+                    from bot import pv_rps as _rps
+                    warn_text = _rps.format_warning(soft_now)
+                else:
+                    warn_text = (
+                        f"⏰ {_left_txt} تا پایان نوبت شما مانده!\n"
+                        "اگر حرکت نکنید بازی لغو می‌شود."
+                        if soft_now
+                        else
+                        f"⏰ {_left_txt} تا پایان نوبت شما مانده!\n"
+                        "اگر حرکت نکنید بازنده می‌شوید."
+                    )
                 warn_ok = False
                 for uid in targets:
                     if not uid:
                         continue
                     try:
                         await send_private(
-                            bot, uid,
+                            kbot, uid,
                             warn_text,
                             reply_markup=(
                                 _rounds_prompt_kb(game_id)
@@ -2945,6 +3087,7 @@ async def _timeout_forfeit(bot: Bot, game_id: str) -> None:
 
 
 async def _timeout_forfeit_locked(bot: Bot, game_id: str, game: dict) -> None:
+    bot = _kbot(bot, game)
     _norm_player_maps(game)
     soft = False
     try:
@@ -2973,17 +3116,45 @@ async def _timeout_forfeit_locked(bot: Bot, game_id: str, game: dict) -> None:
         return
     loser = None
     if game["status"] == "qualifying":
+        # پورت روبیکا (تصمیم مالک ۲۰۲۶-۰۹): مرحله‌ی تعیین هیچ‌وقت باخت ندارد — چه یکی نزده باشد
+        # چه هر دو. بازی لغو و ورودی‌ها برمی‌گردد؛ باخت فقط بعد از شروعِ راندها معنی دارد.
         missing = _qual_missing_players(game)
+        if not missing:
+            return
+        both = len(missing) >= 2
+        if game.get("paid"):
+            reason = ("هر دو بازیکن در مهلت، تاس تعیین نزدند؛ بازی لغو و ورودی برمی‌گردد." if both
+                      else "مهلت تاس تعیین تمام شد؛ بازی لغو و ورودی برمی‌گردد (کسی نباخت).")
+        else:
+            reason = ("هر دو بازیکن تاس تعیین نزدند؛ بازی لغو شد." if both
+                      else "مهلت تاس تعیین تمام شد؛ بازی لغو شد (کسی نباخت).")
+        await _cancel_game_refund(bot, game_id, reason)
+        return
+    elif game["status"] == "awaiting_rounds":
+        # انتخابِ تعدادِ راند هم «قبل از بازی» است: باخت ندارد؛ لغو و بازگشتِ ورودیِ هر دو
+        await _cancel_game_refund(
+            bot, game_id,
+            "مهلت انتخاب تعداد راند تمام شد؛ بازی لغو و ورودی برمی‌گردد (کسی نباخت)."
+            if game.get("paid")
+            else "مهلت انتخاب تعداد راند تمام شد؛ بازی لغو شد (کسی نباخت).",
+        )
+        return
+    elif game["status"] == "playing" and _is_rps(game):
+        # راندبه‌راند: هر کس انتخاب نکرده بازنده است؛ اگر هیچ‌کدام → لغو و بازگشتِ ورودی
+        picks = (game.get("rps") or {}).get("picks") or {}
+        missing = [p for p in game["players"] if str(p) not in picks]
+        if len(missing) >= 2:
+            await _cancel_game_refund(
+                bot, game_id,
+                "هیچ‌کدام در مهلت راند انتخاب نکردند؛ بازی لغو و ورودی برمی‌گردد."
+                if game.get("paid")
+                else "هیچ‌کدام در مهلت راند انتخاب نکردند؛ بازی لغو شد.",
+            )
+            return
         if len(missing) == 1:
             loser = missing[0]
-        elif len(missing) == 2:
-            # both timed out — cancel refund
-            await _cancel_game_refund(bot, game_id, "هر دو بازیکن در مهلت تاس نزدند؛ بازی لغو و ورودی برمی‌گردد." if game.get("paid") else "هر دو بازیکن تاس نزدند؛ بازی لغو شد.")
-            return
         else:
             return
-    elif game["status"] == "awaiting_rounds":
-        loser = game.get("round_setter")
     elif game["status"] == "playing":
         loser = game.get("turn")
         # اگر نوبت خالی بود ولی هنوز راند باقی است، کسی که راند ناتمام دارد بازنده است
@@ -3037,10 +3208,13 @@ async def _do_roll(bot: Bot, user_id: int, game_id: str, dice_count: int = 1) ->
 
 
 async def _do_roll_unlocked(bot: Bot, user_id: int, game_id: str, dice_count: int = 1) -> bool:
+    from bot import game_kinds as _gk
     game = GAMES.get(game_id)
     if not game or game.get("status") in ("finished", "cancelled"):
         await send_private(bot, user_id, "این بازی تمام شده است.")
         return True
+    bot = _kbot(bot, game)
+    _kind = _game_kind(game)
     uid = int(user_id)
     if uid not in game["players"]:
         return True
@@ -3055,11 +3229,16 @@ async def _do_roll_unlocked(bot: Bot, user_id: int, game_id: str, dice_count: in
         if _map_get(game.get("qual_rolls"), uid, None) is not None:
             await send_private(bot, uid, "تاس تعیین شما ثبت شد؛ منتظر تاس حریف بمانید.")
             return True
-        msg, val = _build_roll_message(game["group_id"], 1)
-        val = _clamp_dice_total(1, val)
+        if _gk.qualifying_uses_dice(_kind):
+            msg, val = _build_roll_message(game["group_id"], 1)
+            val = _clamp_dice_total(1, val)
+        else:
+            # «تعیین» با یک پرتابِ خودِ همان بازی (دارت → یک دارت)
+            val, _label = _gk.roll_qualifying(_kind)
+            msg = f"{_html.escape(_label)}\n📊 امتیاز: <b>{int(val)}</b>"
         _map_set(game.setdefault("qual_rolls", {}), uid, val)
         _norm_player_maps(game)
-        game["move_deadline"] = time.time() + MOVE_TTL
+        game["move_deadline"] = time.time() + _move_ttl(game)
         game["warned"] = False
         _persist_pv_state()
         name = game["names"].get(uid, str(uid))
@@ -3073,7 +3252,7 @@ async def _do_roll_unlocked(bot: Bot, user_id: int, game_id: str, dice_count: in
         rb = int(_map_get(game.get("qual_rolls"), b, 0) or 0)
         if ra == rb:
             game["qual_rolls"] = {}
-            game["move_deadline"] = time.time() + MOVE_TTL
+            game["move_deadline"] = time.time() + _move_ttl(game)
             game["warned"] = False
             _persist_pv_state()
             for p in game["players"]:
@@ -3086,7 +3265,7 @@ async def _do_roll_unlocked(bot: Bot, user_id: int, game_id: str, dice_count: in
         setter = a if ra > rb else b
         game["round_setter"] = setter
         game["status"] = "awaiting_rounds"
-        game["move_deadline"] = time.time() + MOVE_TTL
+        game["move_deadline"] = time.time() + _move_ttl(game)
         game["warned"] = False
         game["_rounds_prompted"] = True
         _persist_pv_state()
@@ -3106,6 +3285,11 @@ async def _do_roll_unlocked(bot: Bot, user_id: int, game_id: str, dice_count: in
 
     if game["status"] != "playing":
         await send_private(bot, uid, "الان نوبت پرتاب تاس بازی نیست.")
+        return True
+
+    if _is_rps(game):
+        await send_private(bot, uid, "✂️ در این بازی تاس زده نمی‌شود؛ سنگ، کاغذ یا قیچی را انتخاب کنید.",
+                           reply_markup=_rps_kb(game_id))
         return True
 
     _norm_player_maps(game)
@@ -3135,13 +3319,17 @@ async def _do_roll_unlocked(bot: Bot, user_id: int, game_id: str, dice_count: in
     _persist_pv_state()
 
     try:
-        msg, total = _build_roll_message(
-            game["group_id"],
-            dice_count,
-            skip_consecutive=total_rounds <= 2,
-            user_id=uid,
-        )
-        total = _clamp_dice_total(dice_count, total)
+        if _kind != _gk.DICE:
+            _out = _gk.roll(_kind, dice_count)
+            msg, total = _gk.render_throw(_kind, _out), int(_out["total"])
+        else:
+            msg, total = _build_roll_message(
+                game["group_id"],
+                dice_count,
+                skip_consecutive=total_rounds <= 2,
+                user_id=uid,
+            )
+            total = _clamp_dice_total(dice_count, total)
     except Exception:
         _map_set(game.setdefault("remaining", {}), uid, rem_before)
         _map_set(game.setdefault("dice_rolled", {}), uid, already)
@@ -3180,6 +3368,11 @@ async def _do_roll_unlocked(bot: Bot, user_id: int, game_id: str, dice_count: in
         my_total = int(_map_get(game.get("totals"), uid, 0))
         other_total = int(_map_get(game.get("totals"), other, 0))
         if my_total == other_total:
+            from bot import game_kinds as _gk
+            if not _gk.ties_enabled() and await _start_pv_sudden_death(
+                bot, game_id, game, last_roller=uid, score=my_total,
+            ):
+                return True
             await _finish_tie(bot, game_id)
         else:
             winner = uid if my_total > other_total else other
@@ -3189,7 +3382,7 @@ async def _do_roll_unlocked(bot: Bot, user_id: int, game_id: str, dice_count: in
     # مثل گروه: نوبت فقط وقتی راندهای این بازیکن تمام شود عوض می‌شود
     if rem <= 0:
         game["turn"] = other if int(_map_get(game.get("remaining"), other, 0)) > 0 else None
-        game["move_deadline"] = time.time() + MOVE_TTL
+        game["move_deadline"] = time.time() + _move_ttl(game)
         game["warned"] = False
         if game["turn"] is not None:
             clear_last_dice(game["group_id"])
@@ -3209,7 +3402,7 @@ async def _do_roll_unlocked(bot: Bot, user_id: int, game_id: str, dice_count: in
             if other_waiting is not None:
                 await send_private(bot, other_waiting, "⏳ نوبت حریف…")
     else:
-        game["move_deadline"] = time.time() + MOVE_TTL
+        game["move_deadline"] = time.time() + _move_ttl(game)
         game["warned"] = False
         _persist_pv_state()
         await send_private(
@@ -3225,9 +3418,12 @@ async def _select_rounds(bot: Bot, user_id: int, game_id: str, rounds: int) -> b
         game = GAMES.get(game_id)
         if not game or game.get("status") != "awaiting_rounds":
             return True
+        bot = _kbot(bot, game)
         if int(user_id) != int(game.get("round_setter") or 0):
             await send_private(bot, user_id, "فقط برنده تاس تعیین می‌تواند تعداد راند را انتخاب کند.")
             return True
+        if _is_rps(game):
+            return await _rps_start_rounds(bot, game_id, game, rounds)
         if not (1 <= rounds <= 1_000_000_000):
             await send_private(bot, user_id, "❌ تعداد راند باید بین ۱ تا یک میلیارد باشد!")
             return True
@@ -3246,7 +3442,7 @@ async def _select_rounds(bot: Bot, user_id: int, game_id: str, rounds: int) -> b
         setter = int(game["round_setter"])
         starter = [p for p in game["players"] if p != setter][0]
         game["turn"] = starter
-        game["move_deadline"] = time.time() + MOVE_TTL
+        game["move_deadline"] = time.time() + _move_ttl(game)
         game["warned"] = False
         clear_last_dice(game["group_id"])
         _persist_pv_state()
@@ -3271,8 +3467,127 @@ async def _select_rounds(bot: Bot, user_id: int, game_id: str, rounds: int) -> b
     return True
 
 
+# ─── سنگ کاغذ قیچی پیوی (پورت روبیکا؛ منطقِ خالص در bot/pv_rps.py) ─────────────
+_rps_locks: dict[str, asyncio.Lock] = {}
+
+
+def _rps_names(game: dict) -> dict:
+    return {str(k): v for k, v in (game.get("names") or {}).items()}
+
+
+async def _rps_start_rounds(bot: Bot, game_id: str, game: dict, rounds: int) -> bool:
+    """برنده‌ی تعیین تعداد راند را زد → شروعِ راند ۱."""
+    from bot import game_kinds as _gk
+    from bot import pv_rps as _rps
+    bot = _kbot(bot, game)
+    setter = int(game.get("round_setter") or 0)
+    if not (1 <= int(rounds) <= _rps.MAX_ROUNDS):
+        await send_private(bot, setter, f"❌ تعداد راند سنگ کاغذ قیچی باید بین ۱ تا {_rps.MAX_ROUNDS} باشد!",
+                           reply_markup=_rounds_prompt_kb(game_id))
+        return True
+    players = [int(p) for p in game["players"]]
+    first = next((p for p in players if p != setter), players[0])
+    rounds = int(rounds)
+    # همان کلیدهای تاس تا تسویه/تایم‌اوت/وضعیت/تاریخچه بدون تغییر کار کنند:
+    #   totals = راندهای برده، dice_rolled = تعداد انتخاب، remaining = راندِ باقی
+    game["total_rounds"] = rounds
+    game["remaining"] = {p: rounds for p in players}
+    game["totals"] = {p: 0 for p in players}
+    game["dice_rolled"] = {p: 0 for p in players}
+    game["actions_left"] = {}
+    game["rps"] = _rps.new_state(players, first)
+    game["status"] = "playing"
+    game["turn"] = None                        # بی‌نوبت: هر دو هم‌زمان انتخاب می‌کنند
+    game["move_deadline"] = time.time() + _rps.MOVE_TTL
+    game["warned"] = False
+    game["ties_allowed"] = _gk.ties_enabled()  # قانونِ مساوی همان لحظه‌ی شروع ثابت می‌شود
+    _persist_pv_state()
+    start = _rps.format_match_start(rounds, ties_allowed=game["ties_allowed"])
+    for p in players:
+        await send_private(bot, p, start)
+        await send_private(bot, p, _rps.format_round_prompt(1), reply_markup=_rps_kb(game_id))
+    return True
+
+
+async def _rps_pick(bot: Bot, user_id, game_id: str, choice: str) -> bool:
+    """یک انتخابِ سنگ/کاغذ/قیچی — مخفی تا کامل شدنِ راند."""
+    from bot import game_kinds as _gk
+    from bot import pv_rps as _rps
+    uid = int(user_id)
+    lock = _rps_locks.setdefault(game_id, asyncio.Lock())
+    async with lock:
+        game = GAMES.get(game_id)
+        if not game or game.get("status") in ("finished", "cancelled"):
+            await send_private(bot, uid, "این بازی تمام شده است.")
+            return True
+        bot = _kbot(bot, game)
+        if not _is_rps(game) or game.get("status") != "playing" or not game.get("rps"):
+            await send_private(bot, uid, "الان زمان انتخاب سنگ، کاغذ یا قیچی نیست.")
+            return True
+        players = [int(p) for p in game["players"]]
+        if uid not in players:
+            return True
+        st = game["rps"]
+        names = _rps_names(game)
+        total_rounds = int(game.get("total_rounds") or 1)
+        if str(uid) in (st.get("picks") or {}):
+            await send_private(bot, uid, "انتخاب شما در این راند ثبت شده؛ منتظر حریف بمانید.")
+            return True
+        _rps.record_pick(st, uid, choice)
+        _map_set(game.setdefault("dice_rolled", {}), uid,
+                 int(_map_get(game.get("dice_rolled"), uid, 0) or 0) + 1)
+        game["first_roll_done"] = True
+        other = int(_rps.other_player(players, uid))
+
+        if str(other) not in st["picks"]:
+            _persist_pv_state()
+            round_no = int(st["played"]) + 1
+            sudden = bool(st.get("next_is_extra")) or int(st["decisive"]) >= total_rounds
+            await send_private(bot, uid, _rps.format_picked(),
+                               reply_markup=_kb([[_IKB(text="📊 وضعیت بازی", callback_data=f"pvd:st:{game_id}")]]))
+            await send_private(
+                bot, other,
+                _rps.format_round_prompt(round_no, opponent_picked_name=names.get(str(uid), uid),
+                                         sudden_death=sudden),
+                reply_markup=_rps_kb(game_id),
+            )
+            return True
+
+        res = _rps.resolve_round(st, players, total_rounds,
+                                 ties_allowed=bool(game.get("ties_allowed", _gk.ties_enabled())))
+        game["totals"] = {p: int(st["scores"].get(str(p), 0)) for p in players}
+        game["remaining"] = {p: int(res["left"]) for p in players}
+        _persist_pv_state()
+        text = (_rps.format_round_result(res, players, names, total_rounds)
+                + "\n" + _rps.format_score(st, players, names, res))
+        for p in players:
+            await send_private(bot, p, text)
+
+        if res["match_winner"] or res["match_tie"]:
+            game["remaining"] = {p: 0 for p in players}
+            game["turn"] = None
+            _persist_pv_state()
+            _rps_locks.pop(game_id, None)
+            if res["match_winner"]:
+                await _finish_game(bot, game_id, winner_id=int(res["match_winner"]), reason="normal")
+            else:
+                await _finish_tie(bot, game_id)
+            return True
+
+        game["turn"] = None
+        game["move_deadline"] = time.time() + _rps.MOVE_TTL
+        game["warned"] = False
+        _persist_pv_state()
+        round_no = int(st["played"]) + 1
+        for p in players:
+            await send_private(bot, p, _rps.format_round_prompt(round_no, sudden_death=bool(st.get("next_is_extra"))),
+                               reply_markup=_rps_kb(game_id))
+        return True
+
+
 async def _remind_in_game(bot: Bot, user_id: int, game: dict) -> None:
     """کاربر وسط بازی است — از منوی عادی خارج نشود."""
+    bot = _kbot(bot, game)
     uid = int(user_id)
     st = game.get("status")
     gid = game["id"]
@@ -3288,6 +3603,14 @@ async def _remind_in_game(bot: Bot, user_id: int, game: dict) -> None:
         else:
             hint = "منتظر انتخاب تعداد راند توسط حریف بمانید."
         kb = _rounds_prompt_kb(gid)
+    elif st == "playing" and _is_rps(game):
+        picks = (game.get("rps") or {}).get("picks") or {}
+        if str(uid) in picks:
+            hint = "انتخاب شما در این راند ثبت شده — منتظر حریف بمانید."
+            kb = _kb([[IKB(text="📊 وضعیت بازی", callback_data=f"pvd:st:{gid}")]])
+        else:
+            hint = "سنگ، کاغذ یا قیچی را انتخاب کنید (دکمه یا بنویسید <code>سنگ</code>)."
+            kb = _rps_kb(gid)
     elif st == "playing":
         if game.get("turn") == uid:
             rem = int((game.get("remaining") or {}).get(uid, 0) or 0)
@@ -3324,8 +3647,25 @@ async def handle_pv_game_text(message, bot: Bot) -> bool:
         AWAITING_CUSTOM_DICE.pop(uid, None)
         return False
 
+    bot = _kbot(bot, game)
     text = (message.text or "").strip()
+    _kind = _game_kind(game)
+    if _kind != "dice":
+        # «پنالتی» / «پنالتی 3» داخلِ مسابقه‌ی پنالتی = «تاس» / «تاس 3»
+        from bot import game_kinds as _gk
+        _kc = _gk.parse_command(text)
+        if _kc and _kc.get("kind") == _kind and _kc.get("action") == "throw":
+            text = _gk.throw_text_as_dice(int(_kc["count"]))
     norm = _normalize_pv_text(text)
+
+    if _kind == "rps" and game.get("status") == "playing":
+        from bot import pv_rps as _rps
+        choice = _rps.parse_choice(text)
+        if choice:
+            return await _rps_pick(bot, uid, game_id, choice)
+        if _pv_text_is_roll_related(text):
+            await _remind_in_game(bot, uid, game)
+            return True
 
     if game.get("status") == "awaiting_rounds":
         n = _parse_rounds_input(text)
@@ -3490,6 +3830,7 @@ async def _handle_rematch(bot: Bot, uid: int, token: str, *, double: bool) -> bo
         social.REMATCH.pop(token, None)
         await send_private(bot, uid, "⏳ این درخواست بازی مجدد منقضی شده است.")
         return True
+    bot = _kbot(bot, data)
     players = [int(p) for p in (data.get("players") or [])]
     if int(uid) not in players:
         await send_private(bot, uid, "این ریمچ برای شما نیست.")
@@ -3599,6 +3940,7 @@ async def _handle_rematch(bot: Bot, uid: int, token: str, *, double: bool) -> bo
             challenger_name=_nm(uid),
             target_name=_nm(other),
             via_search=bool(data.get("via_search")),
+            kind=_game_kind(data),
         )
         if invite_id not in INVITES:
             await send_private(
@@ -3708,6 +4050,19 @@ def format_pv_game_status(game: dict, *, html: bool = False) -> str:
         lines.append("")
         lines.append(f"👤 انتخاب‌کننده راند: {_b(str(setter_name))}")
         lines.append("⏳ منتظر وارد کردن تعداد راند…")
+
+    elif st == "playing" and _is_rps(game) and game.get("rps"):
+        rs = game["rps"]
+        total = int(game.get("total_rounds") or 0)
+        lines.append("")
+        lines.append(f"✂️ سنگ کاغذ قیچی · {total} راند")
+        for p in players:
+            nm = names.get(p, names.get(str(p), p))
+            lines.append(f"• {_b(str(nm))} — {int((rs.get('scores') or {}).get(str(p), 0))} برد")
+        picks = rs.get("picks") or {}
+        if picks:
+            picked = [str(names.get(int(k), names.get(k, k))) for k in picks]
+            lines.append(f"🔒 انتخاب کرده: {'، '.join(picked)}")
 
     elif st == "playing":
         turn = game.get("turn")
@@ -3880,7 +4235,7 @@ def _build_pv_end_text(
                 lines.append(
                     f"⏱ {name_fn(loser)} در مهلت مقرر تاس نریخت و باخت."
                 )
-                if rounds > 0 and rem > 0:
+                if rounds > 0 and rem > 0 and not _is_rps(game):
                     lines.append(
                         f"📌 تاس‌های ناتمام بازنده: {rolled} از {rounds}"
                         f" ({rem} راند باقی مانده بود)"
@@ -3914,6 +4269,13 @@ def _build_pv_end_text(
             medal = "🥇"
         else:
             medal = "📌"
+        if _is_rps(game):
+            # سنگ‌کاغذقیچی: «مجموع» = راندهای برده؛ تاس و میانگین معنی ندارد
+            lines.append(f"{medal} {i:02}. {display}")
+            lines.append(f"   🏆 راند برده: {total}")
+            lines.append(f"   ✂️ حرکت‌ها: {rolled}")
+            lines.append("")
+            continue
         count = rolled if rolled > 0 else (1 if total > 0 else 0)
         avg = _avg_per_die(total, count)
         dice_line = f"   🎲 تاس: {rolled}"
@@ -4010,6 +4372,7 @@ async def _announce_pv_end(
 ) -> None:
     """نتیجه فقط برای ۲ بازیکن (پیوی) + گروه — نه برای ادمین/مالک خارج از بازی."""
     import html as _html
+    bot = _kbot(bot, game)
     from bot.dice_game import _bulk_mentions
     from bot.finance import get_playable_balance
 
@@ -4114,10 +4477,52 @@ async def _announce_pv_end(
         )
 
 
+PV_SUDDEN_DEATH_MAX = None   # بی‌سقف: مساویِ نهایی نداریم (مثلِ روبیکا)
+
+
+async def _start_pv_sudden_death(bot: Bot, game_id: str, game: dict, *, last_roller, score: int) -> bool:
+    """«تساوی خاموش» (پورت روبیکا): مساوی در پایانِ بازیِ پیوی → هر نفر یک پرتابِ اضافه، تا
+    مشخص شدنِ برنده. ورودی دوباره کسر نمی‌شود. نفرِ اول حریفِ آخرین پرتاب‌کننده است."""
+    done = int(game.get("sudden_death_rounds") or 0)
+    if PV_SUDDEN_DEATH_MAX is not None and done >= PV_SUDDEN_DEATH_MAX:
+        return False
+    players = [int(p) for p in game.get("players") or []]
+    if len(players) != 2:
+        return False
+    first = _other_player(players, int(last_roller)) or players[0]
+    game["sudden_death_rounds"] = done + 1
+    game["total_rounds"] = int(game.get("total_rounds") or 0) + 1
+    game["remaining"] = {p: 1 for p in players}
+    limit = int(game.get("dice_turn_limit") or 0)
+    game["actions_left"] = {p: (1 if limit > 0 else None) for p in players}
+    game["turn"] = first
+    game["move_deadline"] = time.time() + _move_ttl(game)
+    game["warned"] = False
+    _norm_player_maps(game)
+    clear_last_dice(game["group_id"])
+    _persist_pv_state()
+    bot = _kbot(bot, game)
+    names = game.get("names") or {}
+    first_name = _html.escape(str(names.get(first, names.get(str(first), first))))
+    announce = (f"⚖️ مساوی {score} – {score}!\n"
+                f"➕ راند اضافه {done + 1} — یک تاس اضافه برای هر نفر\n"
+                f"🔁 نوبت اول: {first_name}")
+    for p in players:
+        try:
+            if p == first:
+                await send_private(bot, p, announce + "\n\n👉 نوبت شماست!", reply_markup=_roll_kb_for(game))
+            else:
+                await send_private(bot, p, announce)
+        except Exception:
+            pass
+    return True
+
+
 async def _finish_tie(bot: Bot, game_id: str) -> None:
     game = GAMES.pop(game_id, None)
     if not game:
         return
+    bot = _kbot(bot, game)
     game["status"] = "finished"
     for p in game["players"]:
         _unbind_user(p, "game", game_id)
@@ -4170,12 +4575,11 @@ async def _finish_tie(bot: Bot, game_id: str) -> None:
     await _announce_pv_end(bot, game, is_tie=True, reason="tie")
 
     try:
-        from asgiref.sync import sync_to_async
-
         @sync_to_async
         def _hist():
             from account.models import DiceGameHistory
-            session = f"pv_{game_id}"
+            from bot import game_kinds as _gk
+            session = _gk.mark_no_reward(_gk.session_key(_game_kind(game), f"pv_{game_id}"))  # تساوی: جوایز نه
             for p in game["players"]:
                 total = int(_map_get(game.get("totals"), p, 0) or 0)
                 rolled, rounds, _rem = _roll_progress(game, p)
@@ -4202,6 +4606,7 @@ async def _finish_game(bot: Bot, game_id: str, *, winner_id: int, reason: str) -
     game = GAMES.pop(game_id, None)
     if not game:
         return
+    bot = _kbot(bot, game)
     game["status"] = "finished"
     for p in game["players"]:
         _unbind_user(p, "game", game_id)
@@ -4232,9 +4637,15 @@ async def _finish_game(bot: Bot, game_id: str, *, winner_id: int, reason: str) -
         from bot.cache_manager import is_owner
         game_no = game.get("game_no")
         try:
+            # بردِ تایم‌اوت پول را طبقِ روال می‌دهد، ولی «بدون امتیاز» ثبت می‌شود تا گردونه نشمارد
+            if reason == "normal":
+                win_label = "برد مسابقه پیوی"
+            else:
+                from bot.finance import NO_REWARD_MARKER
+                win_label = f"برد مسابقه پیوی (پایان مهلت · {NO_REWARD_MARKER})"
             await record_game_win(
                 game["group_id"], winner_id, int(game["winner_amount"]),
-                description="برد مسابقه پیوی",
+                description=win_label,
                 game_no=game_no,
                 opponent_name=next(
                     (
@@ -4284,8 +4695,29 @@ async def _finish_game(bot: Bot, game_id: str, *, winner_id: int, reason: str) -
 
     await _announce_pv_end(bot, game, winner_id=winner_id, is_tie=False, reason=reason)
 
-    # لیگ فقط با نتیجه قطعی — بعد از اعلام نتیجه بازی
-    if game.get("paid") and int(game.get("entry") or 0) > 0 and game.get("league_on_finish"):
+    # ── چالش و لیگ: فقط برای «بردِ عادی» (پورت روبیکا) ─────────────────────────
+    # reason == "normal" یعنی هر دو همه‌ی پرتاب‌ها را زده‌اند و برنده قطعی است؛ تایم‌اوت، تساوی
+    # و لغو هیچ امتیازی برای چالش، لیگ یا گردونه نمی‌دهند.
+    paid_game = bool(game.get("paid")) and int(game.get("entry") or 0) > 0
+    counts_for_rewards = paid_game and reason == "normal"
+    if counts_for_rewards and game.get("rewards_on_finish"):
+        try:
+            @sync_to_async
+            def _record_rewards():
+                from bot.challenges import record_bet_silent
+                entry = int(game.get("entry") or 0)
+                for p in game["players"]:
+                    record_bet_silent(game["group_id"], p, entry, for_league=bool(game.get("league_on_finish")))
+
+            await _record_rewards()
+            from bot.challenges import flush_challenge_breaks
+            from bot.league import flush_league_unlocks
+            await flush_challenge_breaks(bot, game["group_id"])
+            await flush_league_unlocks(bot, game["group_id"])
+        except Exception:
+            logger.exception("pv challenge/league record after finish failed")
+    elif counts_for_rewards and game.get("league_on_finish"):
+        # بازیِ شروع‌شده قبل از این تغییر: چالشش موقعِ قبول ثبت شده، فقط لیگ
         try:
             @sync_to_async
             def _record_league():
@@ -4301,12 +4733,15 @@ async def _finish_game(bot: Bot, game_id: str, *, winner_id: int, reason: str) -
             logger.exception("pv league record/flush after finish failed")
 
     try:
-        from asgiref.sync import sync_to_async
-
+        # (import محلیِ sync_to_async این‌جا بود و آن را در کلِ تابع «محلی» می‌کرد؛ برای همین ثبتِ
+        #  لیگِ بالا همیشه UnboundLocalError می‌داد و بازی پیوی هیچ‌وقت امتیاز لیگ نمی‌گرفت.)
         @sync_to_async
         def _hist():
             from account.models import DiceGameHistory
-            session = f"pv_{game_id}"
+            from bot import game_kinds as _gk
+            session = _gk.session_key(_game_kind(game), f"pv_{game_id}")
+            if reason != "normal":          # تایم‌اوت: جوایزِ آمار/چالش نه
+                session = _gk.mark_no_reward(session)
             for p in game["players"]:
                 is_w = int(p) == int(winner_id)
                 amt = (game["winner_amount"] - game["entry"]) if (is_w and game.get("paid")) else (

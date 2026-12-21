@@ -93,6 +93,9 @@ def _tx_label(tx_type: str) -> tuple[str, str]:
         "win": ("برد مسابقه", "🏆"),
         "transfer_in": ("دریافت انتقال", "📥"),
         "transfer_out": ("ارسال انتقال", "📤"),
+        "bonus": ("جایزه", "🎁"),
+        "pet_shop": ("خرید فروشگاه پت", "🛒"),
+        "game_note": ("مسابقه بدون نتیجه", "📝"),
     }
     return labels.get(tx_type, ("تراکنش", "🔹"))
 
@@ -244,10 +247,15 @@ def _format_match_tx_lines(
         lines.append("🏆 برد مسابقه")
         lines.append(f"   💰 مبلغ: {t.amount:,} واحد")
         lines.append("   📌 نتیجه: برد — جایزه به موجودی اضافه شد")
+    elif tx_type == "game_note":
+        lines.append("📝 مسابقه بدون نتیجه")
+        lines.append(f"   📌 {html.escape(desc) if escape_html else desc}")
     else:
         action, emoji = _tx_label(tx_type)
         lines.append(f"{emoji} {action}")
         lines.append(f"   💰 مبلغ: {t.amount:,} واحد")
+        if tx_type in ("bonus", "pet_shop") and desc:
+            lines.append(f"   📌 {html.escape(desc) if escape_html else desc}")
 
     opp = _parse_opponent_from_desc(desc)
     if not opp and gid and gid in peers_by_game:

@@ -48,6 +48,9 @@ BUTTON_EMOJI_DEFS: dict[str, tuple[str, str, str]] = {
     "game_coin":       ("سکه", "🪙", "games"),
     "game_rps":        ("سنگ کاغذ قیچی", "✂️", "games"),
     "game_luck":       ("شانس", "🍀", "games"),
+    "rps_rock":        ("سنگ (دوئل پیوی)", "🪨", "games"),
+    "rps_paper":       ("کاغذ (دوئل پیوی)", "📄", "games"),
+    "rps_scissors":    ("قیچی (دوئل پیوی)", "✂️", "games"),
 
     # help — دسته‌های راهنما
     "help_locks":      ("قفل‌ها", "🔒", "help"),
@@ -67,6 +70,30 @@ BUTTON_EMOJI_DEFS: dict[str, tuple[str, str, str]] = {
     "panel_finance":   ("مالی", "💰", "panel"),
     "panel_challenges":("چالش‌ها", "🏆", "panel"),
     "panel_owner":     ("مالک", "👑", "panel"),
+
+    # rewards — جوایز و سرگرمی‌های پورت‌شده از روبیکا (۲۰۲۶-۱۲)
+    "rw_daily":        ("جایزه روزانه", "🎁", "rewards"),
+    "rw_quests":       ("ماموریت‌ها", "🎯", "rewards"),
+    "rw_refresh":      ("به‌روزرسانی", "🔄", "rewards"),
+    "rw_pet_accept":   ("قبول دوئل", "⚔️", "rewards"),
+    "rw_pet_run":      ("فرار", "🏳️", "rewards"),
+    "rw_pet_shop":     ("فروشگاه پت", "🏪", "rewards"),
+    "rw_pet_train":    ("تمرین پت", "🏋️", "rewards"),
+    "rw_pet_card":     ("پت من", "🐾", "rewards"),
+    "rw_roulette":     ("گردونه", "🎡", "rewards"),
+    "rw_spin":         ("بچرخون", "🎰", "rewards"),
+    "rw_mult_roll":    ("پرتاب تاس", "🎲", "rewards"),
+    "rw_mult_cashout": ("برداشت سود", "💰", "rewards"),
+    "rw_mult_new":     ("بازی دوباره", "🔁", "rewards"),
+    "rw_cancel":       ("لغو", "✖️", "rewards"),
+    "gm_move_keep":    ("انتقال — گروه قدیم بماند", "✅", "rewards"),
+    "gm_move_wipe":    ("انتقال — گروه قدیم پاک شود", "🗑", "rewards"),
+    # پنل مالیِ پیوی — «سود مالک» (پورت روبیکا)
+    "op_profit":       ("سود مالک", "💰", "panel"),
+    "op_daily":        ("نمایش روزانه", "📆", "panel"),
+    "op_weekly":       ("نمایش هفتگی", "🗓", "panel"),
+    "op_refresh":      ("بروزرسانی", "🔄", "panel"),
+    "op_back":         ("پنل مالی", "↩️", "panel"),
 }
 
 # ست‌های custom-emoji پرمیومِ مالک — منبعِ پیش‌فرضِ کشف برای assign خودکار.
@@ -222,6 +249,7 @@ CATEGORY_LABELS: dict[str, str] = {
     "games": "🎮 بازی‌ها",
     "help": "📚 راهنما",
     "panel": "🛠 پنل مدیریت",
+    "rewards": "🎁 جوایز و سرگرمی",
 }
 
 

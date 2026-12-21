@@ -269,6 +269,7 @@ def create_rematch_token(game: dict, *, requester_id) -> str:
         "requester": _sid(requester_id),
         "double": False,
         "via_search": bool(game.get("via_search")),
+        "kind": game.get("kind") or "dice",            # بازی مجدد با همان بازی (پنالتی/دارت/…)
         "expires_at": time.time() + _REMATCH_TTL,
     }
     _persist_social()

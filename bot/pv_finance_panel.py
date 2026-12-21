@@ -23,7 +23,12 @@ def clear_finance_session(user_id: int) -> None:
 
 
 def get_finance_group(user_id: int) -> int | None:
-    return _sessions.get(int(user_id))
+    gid = _sessions.get(int(user_id))
+    if gid is not None:
+        from bot.group_block import is_blocked
+        if is_blocked(gid):                 # گروهِ مسدود توسط مدیریت: در پیوی هم کار نکند
+            return None
+    return gid
 
 
 def set_finance_group(user_id: int, group_chat_id: int) -> None:
@@ -175,6 +180,8 @@ def kb_finance_panel(
     if is_owner or is_admin:
         rows.append([IKB(text="چالش‌ها", callback_data="pf:ch")])
     if is_owner:
+        from bot.button_emoji import btn
+        rows.append([btn("سود مالک", "op_profit", callback_data="pf:op")])
         rows.append([IKB(
             text=toggle_label(pv_admin_finance_enabled, "دسترسی مالی ادمین"),
             callback_data="pf:ad",
@@ -324,6 +331,10 @@ async def handle_finance_panel_callback(call, bot: Bot) -> bool:
     data = call.data or ""
     if not data.startswith("pf:"):
         return False
+
+    if data == "pf:op" or data.startswith("pf:op:"):
+        from bot.owner_profit import handle_callback as _owner_profit_cb
+        return await _owner_profit_cb(call, bot)
 
     uid = call.from_user.id
     await call.answer()

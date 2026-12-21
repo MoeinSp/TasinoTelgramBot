@@ -53,6 +53,7 @@ _VIOLATION_TEXTS = {
     "ارسال لینک": "ارسال لينک ممنوع است",
     "ارسال یوزرنیم": "ارسال آيدی ممنوع است",
     "کلمه ممنوعه": "ارسال كلمات ممنوعه مجاز نيست",
+    "اسپم": "ارسال پیام رگباری یا تکراری مجاز نیست",
 }
 
 
@@ -81,6 +82,11 @@ async def _warn_and_maybe_kick(message: Message, bot: Bot, reason: str) -> None:
     else:
         warning_part = f"شما [ {warns}/{max_w} ] اخطار دريافت كرديد"
 
+    try:
+        from bot.warn_log import log_lock_warning
+        await log_lock_warning(chat_id, user_id, reason, warns, max_w)
+    except Exception:
+        pass
     warning_text = f"› {mention}\n\n›› {violation_text}\n\n›› {warning_part}"
     try:
         await bot.send_message(
@@ -157,6 +163,12 @@ async def enforce_filters(message: Message, bot: Bot):
         await _delete(message)
         return
 
+    # قفل وسط بازی (پورت روبیکا): فقط ادمین/مالک معاف — ویژه نه
+    from bot import live_game_lock as _live_lock
+    if _live_lock.LIVE_GAME_LOCK and _live_lock.check_message(message):
+        await _delete(message)
+        return
+
     if has_privilege(chat_id, user_id):
         skip()
 
@@ -192,6 +204,17 @@ async def enforce_filters(message: Message, bot: Bot):
     if is_night_time(chat_id):
         await _delete(message)
         return
+
+    # قفل اسپم (پورت روبیکا): رگبار/تکرار → پاک شدنِ همان رگبار و «یک» اخطار
+    if locks.get("spam"):
+        from bot import spam_guard
+        status, _burst = spam_guard.check(message)
+        if status == spam_guard.SILENT_DELETE:
+            await _delete(message)
+            return
+        if status == spam_guard.VIOLATION:
+            await _warn_and_maybe_kick(message, bot, "اسپم")
+            return
 
     # آنتی فلود
     if _is_flooding(chat_id, user_id):

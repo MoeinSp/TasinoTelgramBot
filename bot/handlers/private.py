@@ -1754,6 +1754,9 @@ async def cb_gs_select(call: CallbackQuery, bot: Bot):
     except Exception:
         return await call.answer("❌ دسترسی به گروه ممکن نیست.", show_alert=True)
 
+    from bot.group_block import is_blocked as _group_blocked
+    if _group_blocked(chat_id) and user_id != CREATOR_USER_ID:
+        return await call.answer("⛔ ربات در این گروه توسط مدیریت مسدود شده است.", show_alert=True)
     cache.PV_PANEL_GROUP[user_id] = chat_id
     text = (
         f"⚙️ <b>پنل تنظیمات</b>\n"
@@ -2273,6 +2276,30 @@ async def cb_creator_panel(call: CallbackQuery, bot: Bot):
             "• دستی: دکمه «بکاپ الان» یا دستور <code>بکاپ</code>\n"
             "• بازیابی: دکمه «بازیابی» سپس ارسال فایل دامپ\n\n"
             "اگر ربات ادمین کانال نباشد، بررسی عضویت انجام نمی‌شود.",
+            parse_mode="HTML",
+        )
+        await call.message.answer(
+            "🛠 <b>دستورهای ویژه‌ی سازنده</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n\n"
+            "🚫 بن سراسری (از همه‌ی گروه‌ها):\n"
+            "• ریپلای + <code>بن سراسری</code> یا <code>بن سراسری 123456789 دلیل</code>\n"
+            "• <code>حذف بن سراسری 123456789</code> · <code>لیست بن سراسری</code>\n\n"
+            "⛔️ مسدود کردن گروه (ربات آنجا جواب نمی‌دهد، داده می‌ماند):\n"
+            "• در گروه: <code>مسدود گروه دلیل</code> · در پیوی: <code>مسدود گروه -100… دلیل</code>\n"
+            "• <code>رفع مسدودی گروه -100…</code> · <code>لیست گروه های مسدود</code>\n\n"
+            "📦 انتقال حساب (گروه جدید ← قدیم):\n"
+            "• در گروه جدید: <code>انتقال حساب -100…شناسه گروه قدیم</code> — تأیید در پیوی\n"
+            "• ارتقای گروه به سوپرگروه خودکار منتقل می‌شود\n\n"
+            "⚽ بازی‌های مسابقه‌ای (پیش‌فرض خاموش):\n"
+            "• <code>شروع دارت روشن</code> / <code>خاموش</code> — پنالتی، بسکتبال، دارت، بولینگ، شانس، سکه، اسلات\n"
+            "• <code>شروع بازی ها</code> — وضعیت همه\n\n"
+            "⚖️ تساوی (همه‌ی گروه‌ها، گروهی و پیوی):\n"
+            "• <code>تساوی خاموش</code> — مساوی = راندِ اضافه تا مشخص شدنِ برنده\n"
+            "• <code>تساوی روشن</code> (پیش‌فرض) — مساوی همان‌جا تمام می‌شود · <code>تساوی وضعیت</code>\n\n"
+            "🥇 فصل لیگ (در گروه): <code>لیگ تنظیمات</code> · <code>لیگ مدت 10 روز</code> · "
+            "<code>لیگ جایزه طلایی 500</code> · <code>لیگ شروع دوباره</code>\n\n"
+            "🐢 <code>کندی</code> در پیوی — خلاصه‌ی کندیِ ربات (تأخیر تلگرام، پردازش کند)\n"
+            "📊 <code>آمار گروه های فعال</code> (یا <code>spamar</code>) — گروه‌های فعال امروز و میانگین روزانه",
             parse_mode="HTML",
         )
         return await call.answer("راهنما ارسال شد")

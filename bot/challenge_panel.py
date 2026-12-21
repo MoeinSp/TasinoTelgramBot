@@ -12,9 +12,12 @@ from bot.challenges import (
     is_race_type,
     list_active_challenges,
     parse_publish_clock_input,
+    prize_podium,
     race_rule_text,
     type_label,
 )
+
+MAX_PRIZE = 10**12
 from bot.pv_finance_panel import get_finance_group, set_finance_group
 
 _drafts: dict[int, dict] = {}
@@ -35,11 +38,14 @@ def _empty_draft() -> dict:
     return {
         "type": None,
         "prize": 0,
+        "prize2": 0,
+        "prize3": 0,
         "hours": 24,
         "publish_in": 0,
         "publish_clock": "",
         "min_games": 0,
         "min_wallet": 0,
+        "min_bet": 0,
     }
 
 
@@ -75,9 +81,17 @@ def _draft_text(d: dict) -> str:
         "🏆 ساخت چالش جدید",
         "━━━━━━━━━━━━━━━━━━",
         f"📌 نوع: {t}",
-        f"🎁 جایزه: {int(d.get('prize') or 0):,} واحد",
-        f"🕐 زمان شروع: {_publish_label(d)}",
     ]
+    if not is_race_type(d.get("type") or "") and int(d.get("prize2") or 0) > 0:
+        lines += [
+            f"🥇 جایزه نفر اول: {int(d.get('prize') or 0):,} واحد",
+            f"🥈 جایزه نفر دوم: {int(d.get('prize2') or 0):,} واحد",
+            f"🥉 جایزه نفر سوم: {int(d.get('prize3') or 0):,} واحد" if int(d.get("prize3") or 0) > 0
+            else "🥉 جایزه نفر سوم: ندارد",
+        ]
+    else:
+        lines.append(f"🎁 جایزه: {int(d.get('prize') or 0):,} واحد")
+    lines.append(f"🕐 زمان شروع: {_publish_label(d)}")
     if is_race_type(d.get("type") or ""):
         rule = race_rule_text(d["type"])
         if rule:
@@ -87,6 +101,8 @@ def _draft_text(d: dict) -> str:
     lines.extend([
         f"🎮 حداقل مسابقه تاس امروز: {int(d.get('min_games') or 0) or 'بدون محدودیت'}",
         f"💳 حداقل موجودی: {int(d.get('min_wallet') or 0) or 'بدون محدودیت'}",
+        (f"🎯 حداقل مبلغ شرط: {int(d.get('min_bet') or 0):,} واحد" if int(d.get("min_bet") or 0) > 0
+         else "🎯 حداقل مبلغ شرط: بدون محدودیت"),
         "━━━━━━━━━━━━━━━━━━",
         "از دکمه‌ها تنظیم کنید، سپس «✅ انتشار» را بزنید.",
     ])
@@ -120,6 +136,8 @@ def _kb_draft(d: dict | None = None) -> InlineKeyboardMarkup:
         [IKB(text="🎁 تنظیم جایزه", callback_data="ch:prize"), IKB(text="🕐 زمان شروع", callback_data="ch:pubtime")],
     ]
     if not is_race_type(d.get("type") or ""):
+        rows.append([IKB(text="🥈 جایزه نفر دوم", callback_data="ch:prize2"),
+                     IKB(text="🥉 جایزه نفر سوم", callback_data="ch:prize3")])
         rows.append([IKB(text="⏱ مدت زمان", callback_data="ch:dur")])
     rows.extend([
         [IKB(text="🔒 محدودیت‌ها", callback_data="ch:rq")],
@@ -147,9 +165,12 @@ def _kb_publish_time() -> InlineKeyboardMarkup:
 
 
 def _kb_restrictions(d: dict) -> InlineKeyboardMarkup:
+    min_b = int(d.get("min_bet") or 0)
     return InlineKeyboardMarkup(inline_keyboard=[
+        [IKB(text=f"🎯 حداقل شرط: {min_b:,} واحد" if min_b > 0 else "🎯 حداقل شرط: خاموش", callback_data="ch:rb")],
         [IKB(text=f"🎲 تاس امروز: {int(d.get('min_games') or 0) or 'خاموش'}", callback_data="ch:rg")],
         [IKB(text=f"💳 موجودی: {int(d.get('min_wallet') or 0) or 'خاموش'}", callback_data="ch:rw")],
+        [IKB(text="🧹 حذف حداقل شرط", callback_data="ch:rb0")],
         [IKB(text="🧹 حذف محدودیت تاس", callback_data="ch:rg0"), IKB(text="🧹 حذف محدودیت موجودی", callback_data="ch:rw0")],
         [IKB(text="↩️ بازگشت", callback_data="ch:edit")],
     ])
@@ -230,11 +251,23 @@ async def handle_challenge_text(message, bot) -> bool:
         await message.answer("⚠️ فقط عدد معتبر بفرستید. برای لغو: لغو")
         return True
     val = int(raw)
+    if val > MAX_PRIZE:
+        await message.answer("⚠️ عدد خیلی بزرگ است.")
+        return True
     if kind == "prize":
         if val <= 0:
             await message.answer("⚠️ جایزه باید بیشتر از صفر باشد.")
             return True
         d["prize"] = val
+    elif kind in ("prize2", "prize3"):
+        if kind == "prize3" and val > 0 and int(d.get("prize2") or 0) <= 0:
+            await message.answer("⚠️ اول «🥈 جایزه نفر دوم» را تنظیم کنید.")
+            return True
+        d[kind] = val
+        if kind == "prize2" and val == 0:
+            d["prize3"] = 0                         # بدون نفر دوم، نفر سوم هم ندارد
+    elif kind == "min_bet":
+        d["min_bet"] = val
     elif kind == "games":
         d["min_games"] = val
     elif kind == "wallet":
@@ -284,7 +317,7 @@ async def handle_challenge_callback(call, bot) -> bool:
         owner = is_owner(group_id, uid)
         for ch in active:
             extra = race_rule_text(ch.challenge_type) if is_race_type(ch.challenge_type) else "تا پایان مدت"
-            lines.append(f"#{ch.id} {type_label(ch.challenge_type)}\n🎁 {int(ch.prize_amount):,} | {extra}")
+            lines.append(f"#{ch.id} {type_label(ch.challenge_type)}\n🎁 {prize_podium(ch)} | {extra}")
             if owner or int(ch.created_by) == int(uid):
                 rows.append([IKB(text=f"❌ لغو #{ch.id}", callback_data=f"ch:x:{ch.id}")])
         rows.append([IKB(text="↩️ بازگشت", callback_data="ch:home")])
@@ -315,7 +348,19 @@ async def handle_challenge_callback(call, bot) -> bool:
     if data == "ch:prize":
         _wait[uid] = "prize"
         await call.answer()
-        await call.message.answer("🎁 مبلغ جایزه را به‌عدد بفرستید.\nبرای لغو: لغو")
+        await call.message.answer("🎁 مبلغ جایزه (نفر اول) را به‌عدد بفرستید.\nبرای لغو: لغو")
+        return True
+    if data in ("ch:prize2", "ch:prize3"):
+        kind = "prize2" if data == "ch:prize2" else "prize3"
+        if is_race_type(_draft(uid).get("type") or ""):
+            await call.answer("چالش «اولین نفر» فقط یک برنده دارد", show_alert=True)
+            return True
+        _wait[uid] = kind
+        await call.answer()
+        place = "دوم" if kind == "prize2" else "سوم"
+        await call.message.answer(
+            f"🏅 مبلغ جایزه نفر {place} را به‌عدد بفرستید.\nبرای حذف این جایزه: 0\nبرای لغو: لغو"
+        )
         return True
     if data == "ch:dur":
         d = _draft(uid)
@@ -367,6 +412,17 @@ async def handle_challenge_callback(call, bot) -> bool:
         await call.answer()
         await call.message.answer("💳 حداقل موجودی کیف پول را بفرستید.\nبرای لغو: لغو")
         return True
+    if data == "ch:rb":
+        _wait[uid] = "min_bet"
+        await call.answer()
+        await call.message.answer("🎯 حداقل مبلغ شرط برای ثبت در چالش را بفرستید (عدد، مثلاً 150).\nبرای لغو: لغو")
+        return True
+    if data == "ch:rb0":
+        d = _draft(uid)
+        d["min_bet"] = 0
+        await call.answer()
+        await call.message.answer(_draft_text(d), reply_markup=_kb_draft(d))
+        return True
     if data == "ch:rg0":
         d = _draft(uid)
         d["min_games"] = 0
@@ -387,13 +443,21 @@ async def handle_challenge_callback(call, bot) -> bool:
         if int(d.get("prize") or 0) <= 0:
             await call.answer("جایزه را تنظیم کنید", show_alert=True)
             return True
-        ch = await create_challenge(
-            group_id, uid, d["type"], int(d["prize"]), int(d.get("hours") or 24),
-            min_games_today=int(d.get("min_games") or 0),
-            min_wallet=int(d.get("min_wallet") or 0),
-            publish_delay_minutes=int(d.get("publish_in") or 0),
-            publish_clock=(d.get("publish_clock") or None),
-        )
+        try:
+            ch = await create_challenge(
+                group_id, uid, d["type"], int(d["prize"]), int(d.get("hours") or 24),
+                min_games_today=int(d.get("min_games") or 0),
+                min_wallet=int(d.get("min_wallet") or 0),
+                publish_delay_minutes=int(d.get("publish_in") or 0),
+                publish_clock=(d.get("publish_clock") or None),
+                min_bet=int(d.get("min_bet") or 0),
+                prize_second=int(d.get("prize2") or 0),
+                prize_third=int(d.get("prize3") or 0),
+            )
+        except ValueError as exc:
+            await call.answer()
+            await call.message.answer(f"⚠️ {exc}", reply_markup=_kb_draft(d))
+            return True
         clear_challenge_session(uid)
         announce = format_challenge_announce(ch)
         try:

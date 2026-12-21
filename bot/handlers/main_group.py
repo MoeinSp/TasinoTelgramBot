@@ -8,6 +8,8 @@ import secrets
 import time
 
 import jdatetime
+from bot import warn_log as _warn_log
+from bot.owner_privacy import owner_word as _owner_word
 from aiogram import Bot, Router, F
 from aiogram.types import (
     Message, ChatPermissions, CallbackQuery, ChatMemberUpdated,
@@ -301,6 +303,9 @@ async def _cmd_sync_roles(message: Message, bot: Bot):
     creator_id = result.get("creator_id")
     admin_count = await sync_bot_admins_from_telegram(chat_id, bot, creator_id)
     owner_mention = await _mention(creator_id, bot, chat_id) if creator_id else "یافت نشد"
+    from bot.owner_privacy import is_hidden as _owner_hidden
+    if creator_id and _owner_hidden(chat_id):
+        owner_mention = "🙈 مخفی"
 
     changed = ""
     if result.get("creator_changed"):
@@ -676,7 +681,7 @@ async def _check_ban_target(message: Message, bot: Bot):
         return None
     own, adm, vip = get_user_status(chat_id, target_id)
     if own or adm or vip:
-        rank = "مالک" if own else "ادمین" if adm else "عضو ویژه"
+        rank = _owner_word(chat_id, own, adm, vip)
         mention = _mention_from_reply(message, target_id)
         await _reply(message, f"› {mention}\n\n›› در حال حاضر {rank} است!")
         return None
@@ -839,7 +844,7 @@ async def cmd_mute(message: Message, bot: Bot):
         return
     own, adm, vip = get_user_status(chat_id, target_id)
     if own or adm or vip:
-        rank = "مالک" if own else "ادمین" if adm else "عضو ویژه"
+        rank = _owner_word(chat_id, own, adm, vip)
         mention = await _mention(target_id, bot, chat_id)
         return await _reply(message, f"› {mention}\n\n›› در حال حاضر {rank} است!")
     try:
@@ -871,7 +876,7 @@ async def cmd_mute_timed(message: Message, bot: Bot):
         return
     own, adm, vip = get_user_status(chat_id, target_id)
     if own or adm or vip:
-        rank = "مالک" if own else "ادمین" if adm else "عضو ویژه"
+        rank = _owner_word(chat_id, own, adm, vip)
         mention = await _mention(target_id, bot, chat_id)
         return await _reply(message, f"› {mention}\n\n›› در حال حاضر {rank} است!")
     m = re.search(r"\d+", normalize_numbers(clean or message.text or ""))
@@ -918,7 +923,7 @@ async def cmd_mute_reason(message: Message, bot: Bot):
         return
     own, adm, vip = get_user_status(chat_id, target_id)
     if own or adm or vip:
-        rank = "مالک" if own else "ادمین" if adm else "عضو ویژه"
+        rank = _owner_word(chat_id, own, adm, vip)
         mention = await _mention(target_id, bot, chat_id)
         return await _reply(message, f"› {mention}\n\n›› در حال حاضر {rank} است!")
 
@@ -982,8 +987,37 @@ async def cmd_unmute(message: Message, bot: Bot):
 
 # ─── اخطار ───────────────────────────────────────────────────────────────────
 
-@router.message(F.text == "اخطار")
+@router.message(F.text.func(_warn_log.is_warn_command))
 async def cmd_warn(message: Message, bot: Bot):
+    """«اخطار» / «اخطار دلیل» (ریپلای) — دلیل و سابقه ثبت می‌شود (bot/warn_log.py)."""
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+    if not is_admin(chat_id, user_id) and not is_owner(chat_id, user_id):
+        return
+    reason = _warn_log.parse_warn_reason(message.text) or ""
+    target_id = await get_target_from_reply(message, bot)
+    if not target_id:
+        return
+    own, adm, vip = get_user_status(chat_id, target_id)
+    if own or adm or vip:
+        rank = _owner_word(chat_id, own, adm, vip)
+        mention = await _mention(target_id, bot, chat_id)
+        return await _reply(message, f"› {mention}\n\n›› در حال حاضر {rank} است!")
+    max_w = get_max_warnings(chat_id)
+    warns, must_ban = await _warn_log.warn_member(chat_id, target_id, user_id, reason, max_w)
+    mention = await _mention(target_id, bot, chat_id)
+    if must_ban:
+        try:
+            await bot.ban_chat_member(chat_id, target_id)
+            return await _reply(message, _warn_log.format_warn_ban(mention, reason))
+        except Exception:
+            pass
+    return await _reply(message, _warn_log.format_warn_result(mention, warns, max_w, reason))
+
+
+@router.message(F.text.func(_warn_log.is_history_command))
+async def cmd_warn_history(message: Message, bot: Bot):
+    """«اخطار ها» (ریپلای) — ۱۰ اخطارِ اخیر، حتی حذف‌شده‌ها."""
     chat_id = message.chat.id
     user_id = message.from_user.id
     if not is_admin(chat_id, user_id) and not is_owner(chat_id, user_id):
@@ -991,21 +1025,9 @@ async def cmd_warn(message: Message, bot: Bot):
     target_id = await get_target_from_reply(message, bot)
     if not target_id:
         return
-    own, adm, vip = get_user_status(chat_id, target_id)
-    if own or adm or vip:
-        rank = "مالک" if own else "ادمین" if adm else "عضو ویژه"
-        mention = await _mention(target_id, bot, chat_id)
-        return await _reply(message, f"› {mention}\n\n›› در حال حاضر {rank} است!")
-    warns = await db_add_warning(chat_id, target_id)
-    max_w = get_max_warnings(chat_id)
+    data = await _warn_log.warning_history(chat_id, target_id)
     mention = await _mention(target_id, bot, chat_id)
-    if warns >= max_w:
-        try:
-            await bot.ban_chat_member(chat_id, target_id)
-            return await _reply(message, f"› {mention}\n\n›› شما به دلیل دریافت حداکثر اخطار اخراج می‌شوید!")
-        except Exception:
-            pass
-    return await _reply(message, f"› {mention}\n\n›› شما {warns} از {max_w} اخطار دریافت کردید.")
+    return await _reply(message, _warn_log.format_history(mention, data))
 
 
 @router.message(F.text == "حذف اخطار")
@@ -1018,6 +1040,10 @@ async def cmd_unwarn(message: Message, bot: Bot):
     if not target_id:
         return
     await db_reset_warnings(chat_id, target_id)
+    try:
+        await _warn_log.mark_removed(chat_id, target_id, user_id)
+    except Exception:
+        pass
     mention = await _mention(target_id, bot, chat_id)
     return await _reply(message, f"› {mention}\n\n›› تمام اخطارهای شما پاک شد.")
 
@@ -1181,11 +1207,15 @@ async def cmd_set_profile(message: Message, bot: Bot):
             target_id = message.reply_to_message.from_user.id
         if len(value) > 30:
             return await _reply(message, f"❗ کاربر عزیز، طول {key} نمی‌تواند بیش از 30 حرف باشد.")
+        # فحش جنسی/ناموسی در نام و لقب (مقاوم در برابر نقطه، نیم‌فاصله، ك عربی، تکرار حرف…)
+        from bot.profanity import is_offensive as _is_offensive, REJECT_TEXT as _OFFENSIVE_TEXT
+        if _is_offensive(value):
+            return await _reply(message, _OFFENSIVE_TEXT)
         if key in ("لقب", "نام"):
             await db_set_alias(chat_id, target_id, value)
             name = await _mention(target_id, bot, chat_id)
             label = "نام" if key == "نام" else "لقب"
-            return await _reply(message, f"• {label} {name}\n\n» به [ {value} ] تنظیم شد !")
+            return await _reply(message, f"• {label} {name}\n\n» به [ {html.escape(value)} ] تنظیم شد !")
         return await _reply(message, "✔️ تنظیم شد.")
 
 
@@ -1196,7 +1226,7 @@ async def cmd_my_alias(message: Message):
     chat_id = message.chat.id
     user_id = message.from_user.id
     val = await db_get_alias(chat_id, user_id)
-    return await _reply(message, val or "❗لقبی ثبت نشده.")
+    return await _reply(message, html.escape(val) if val else "❗لقبی ثبت نشده.")
 
 
 @router.message(F.text.in_(["لقبش", "لقب"]) )
@@ -1209,7 +1239,7 @@ async def cmd_target_alias(message: Message, bot: Bot):
     mention = await _mention(target_id, bot, chat_id)
     if not val:
         return await _reply(message, f"• این {mention} لقبی ندارد !")
-    return await _reply(message, f"• لقب {mention}\n\n‏» [ {val} ] می باشد")
+    return await _reply(message, f"• لقب {mention}\n\n‏» [ {html.escape(val)} ] می باشد")
 
 
 # ─── آمار ────────────────────────────────────────────────────────────────────
@@ -1241,7 +1271,7 @@ async def cmd_stats(message: Message, bot: Bot):
         m_mention = await _mention(uid, bot, chat_id)
         top_lines.append(f"{medals.get(i, f'{i}.')} {m_mention} | {u['message_count']} پیام")
 
-    role = "مالک" if is_owner(chat_id, user_id) else "ادمین" if is_admin(chat_id, user_id) else "عضو ویژه" if is_vip(chat_id, user_id) else "عضو"
+    role = _owner_word(chat_id, is_owner(chat_id, user_id), is_admin(chat_id, user_id), is_vip(chat_id, user_id))
     level = member.level if member else 1
     xp = member.xp_total if member else 0
     warns = member.warnings if member else 0
@@ -1928,6 +1958,9 @@ async def cmd_warn_status(message: Message, bot: Bot):
 @router.message(F.text.in_(["مالک", "مالک فعلی", "مالک گروه", "owner", "مالک واقعی"]))
 async def cmd_owner_info(message: Message, bot: Bot):
     chat_id = message.chat.id
+    from bot.owner_privacy import is_hidden as _owner_hidden, HIDDEN_INFO_TEXT
+    if _owner_hidden(chat_id):
+        return await _reply(message, HIDDEN_INFO_TEXT)
     result = await sync_telegram_roles(chat_id, bot)
 
     if not result.get("ok"):
@@ -1975,6 +2008,11 @@ async def cmd_list_admins_full(message: Message, bot: Bot):
         return await _reply(message, "🛡️ لیست مدیران گروه\n━━━━━━━━━━━━━━━━\n\n⚠️ هیچ مدیری برای این گروه ثبت نشده.\n━━━━━━━━━━━━━━━━")
 
     text = "🛡️ لیست مدیران گروه\n━━━━━━━━━━━━━━━━\n\n"
+    from bot.owner_privacy import is_hidden as _owner_hidden
+    if owner_id and _owner_hidden(chat_id):
+        # مالکِ مخفی: مثلِ یک ادمین، بدونِ عنوانِ مالک
+        admins = [owner_id] + [a for a in (admins or []) if int(a) != int(owner_id)]
+        owner_id = None
     if owner_id:
         om = await _mention(owner_id, bot, chat_id)
         text += f"👑 مالک گروه\n• {om}\n\n"
@@ -2433,12 +2471,13 @@ async def cmd_prize_setting(message: Message, bot: Bot):
 async def cmd_league_toggle(message: Message, bot: Bot):
     from bot.league import (
         is_league_allowed_user, is_league_enabled, set_league_enabled,
-        format_tiers_help, format_season_deadline,
+        format_tiers_help, format_season_deadline, league_cfg_async,
     )
     chat_id = message.chat.id
     user_id = message.from_user.id
     if not is_league_allowed_user(user_id):
         return
+    lcfg = await league_cfg_async(chat_id)
     cmd = (message.text or "").strip()
     if cmd == "لیگ وضعیت":
         on = await is_league_enabled(chat_id)
@@ -2451,11 +2490,12 @@ async def cmd_league_toggle(message: Message, bot: Bot):
             "🏅 وضعیت لیگ\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             f"{'✅ روشن' if on else '⛔️ خاموش'}\n\n"
-            f"{format_season_deadline()}"
+            f"{format_season_deadline(cfg=lcfg)}"
             f"{extra}\n"
             "روشن: لیگ روشن\n"
-            "خاموش: لیگ خاموش\n\n"
-            + format_tiers_help(),
+            "خاموش: لیگ خاموش\n"
+            "تنظیم فصل و جایزه‌ها: لیگ تنظیمات\n\n"
+            + format_tiers_help(lcfg),
         )
     turn_on = cmd == "لیگ روشن"
     await set_league_enabled(chat_id, turn_on)
@@ -2463,12 +2503,13 @@ async def cmd_league_toggle(message: Message, bot: Bot):
         return await _reply(
             message,
             "✅ لیگ روشن شد.\n\n"
-            f"{format_season_deadline()}\n\n"
+            f"{format_season_deadline(cfg=lcfg)}\n\n"
             "دستورات:\n"
             "• لیگ من — وضعیت شما\n"
             "• لیگ / رتبه‌بندی — جدول برترین‌ها\n"
-            "• تم لیگ 1 تا 10 — ظاهر جدول\n\n"
-            + format_tiers_help(),
+            "• تم لیگ 1 تا 10 — ظاهر جدول\n"
+            "• لیگ زمان / لیگ جایزه — زمان و جوایز\n\n"
+            + format_tiers_help(lcfg),
         )
     return await _reply(message, "⛔️ لیگ خاموش شد.")
 
@@ -2534,8 +2575,9 @@ async def cb_league_board_page(call: CallbackQuery, bot: Bot):
 
 @router.message(F.text.in_(["لیگ راهنما", "راهنما لیگ"]))
 async def cmd_league_help(message: Message, bot: Bot):
-    from bot.league import format_tiers_help, format_season_deadline
-    return await _reply(message, format_season_deadline() + "\n\n" + format_tiers_help())
+    from bot.league import format_tiers_help, format_season_deadline, league_cfg_async
+    lcfg = await league_cfg_async(message.chat.id)
+    return await _reply(message, format_season_deadline(cfg=lcfg) + "\n\n" + format_tiers_help(lcfg))
 
 
 @router.message(F.text.regexp(r"^انتقال(?:\s+موجودی)?\s+\d+$"))
@@ -2757,8 +2799,9 @@ async def cmd_min_withdrawal_off(message: Message):
 async def cmd_min_pv_off(message: Message):
     chat_id = message.chat.id
     user_id = message.from_user.id
-    if not is_admin(chat_id, user_id) and not is_owner(chat_id, user_id):
-        return await _reply(message, ADMIN_DENY_TEXT)
+    if not is_owner(chat_id, user_id) and not _is_creator(user_id):
+        from bot.game_min_bet import OWNER_ONLY_TEXT
+        return await _reply(message, OWNER_ONLY_TEXT)
     from bot.pv_dice import set_min_pv_bet
     await set_min_pv_bet(chat_id, 0)
     return await _reply(
@@ -2990,6 +3033,9 @@ async def cmd_min_pv(message: Message):
                 "   <code>حداقل پیوی خاموش</code>"
             )
         return await _reply(message, text)
+    if not is_owner(chat_id, user_id) and not _is_creator(user_id):
+        from bot.game_min_bet import OWNER_ONLY_TEXT
+        return await _reply(message, OWNER_ONLY_TEXT)
     await set_min_pv_bet(chat_id, amount)
     return await _reply(
         message,
@@ -3805,13 +3851,14 @@ async def cmd_admin_cancel_pv(message: Message, bot: Bot):
         player_id = await get_target_from_reply(message, bot)
         if not player_id:
             return
-    text = await admin_cancel_pv_in_group(bot, chat_id, player_id=player_id)
+    text = await admin_cancel_pv_in_group(bot, chat_id, player_id=player_id, admin_id=user_id)
     return await _reply(message, text)
 
 
 @router.message(F.text.regexp(r"^شروع\s+\d+.*پیوی[\s.….۔]*$"))
-async def cmd_start_pv_duel(message: Message, bot: Bot):
-    """چالش تاس دونفره در پیوی — برای همه اعضا."""
+async def cmd_start_pv_duel(message: Message, bot: Bot, kind: str = "dice", text_override: str | None = None):
+    """چالش تاس دونفره در پیوی — برای همه اعضا.
+    kind/text_override از bot/game_kinds_group.py: «پنالتی 100 پیوی» → «شروع 2 100 پیوی» + kind."""
     from bot.pv_dice import (
         parse_pv_start_command, get_pv_start_settings, format_off_message,
         user_busy_label, format_pv_busy_message, create_invite, ensure_sweeper, MIN_BET,
@@ -3820,19 +3867,23 @@ async def cmd_start_pv_duel(message: Message, bot: Bot):
     from bot.dice_game import has_active_game, BET_MODE_FIXED
 
     await ensure_sweeper(bot)
+    from bot import game_kinds as _gk
+    kind = kind if kind in _gk.KINDS else _gk.DICE
+    _kw = _gk.get(kind).keyword if kind != _gk.DICE else "شروع"
+    _example = f"<code>{_kw} 100 پیوی</code>"
     chat_id = message.chat.id
     user_id = message.from_user.id
-    parsed = parse_pv_start_command(normalize_numbers(message.text or ""))
+    parsed = parse_pv_start_command(normalize_numbers(text_override or message.text or ""))
     if not parsed:
         return
     if parsed.get("error") == "pv_only_2":
-        return await _reply(message, "⚔️ چالش پیوی فقط برای ۲ نفر است.\nمثال: <code>شروع 2 100 پیوی</code>")
+        return await _reply(message, f"⚔️ چالش پیوی فقط برای ۲ نفر است.\nمثال: {_example}")
     if parsed.get("error") == "min_bet":
         group_min = await get_min_pv_bet(chat_id)
         eff = effective_min_pv_bet(group_min)
         return await _reply(message, f"❌ حداقل مبلغ بازی {eff:,} واحد است.")
     if parsed.get("error") == "bad_bet":
-        return await _reply(message, "❌ مبلغ باید عدد باشد.\nمثال: <code>شروع 2 100 پیوی</code>")
+        return await _reply(message, f"❌ مبلغ باید عدد باشد.\nمثال: {_example}")
 
     group_min = await get_min_pv_bet(chat_id)
     eff = effective_min_pv_bet(group_min)
@@ -3852,8 +3903,7 @@ async def cmd_start_pv_duel(message: Message, bot: Bot):
     if not message.reply_to_message:
         return await _reply(
             message,
-            "↩️ روی پیام حریف ریپلای کنید و بنویسید:\n"
-            "<code>شروع 2 100 پیوی</code>",
+            "↩️ روی پیام حریف ریپلای کنید و بنویسید:\n" + _example,
         )
     target_id = await get_target_from_reply(message, bot)
     if not target_id:
@@ -3958,6 +4008,7 @@ async def cmd_start_pv_duel(message: Message, bot: Bot):
         group_msg_id=message.message_id,
         challenger_name=ch_plain,
         target_name=tg_plain,
+        kind=kind,
     )
     if not invite_id:
         return await _reply(
@@ -3968,9 +4019,15 @@ async def cmd_start_pv_duel(message: Message, bot: Bot):
 
 
 @router.message(F.text.regexp(r"^شروع\s+\d+"))
-async def cmd_start_game(message: Message, bot: Bot):
+async def cmd_start_game(message: Message, bot: Bot, kind: str = "dice", text_override: str | None = None):
+    """kind/text_override از bot/game_kinds_group.py می‌آیند: «پنالتی 2 100» → «شروع 2 100» + kind."""
+    from bot import game_kinds as _gk
+
+    async def _say(m, t, **kw):  # متنِ همین مسابقه: «تاس» → «پنالتی» (برای تاس بدون تغییر)
+        return await _reply(m, _gk.localize(t, kind), **kw)
+    _start_text = text_override or message.text or ""
     # اگر دستور پیوی باشد، هندلر تخصصی باید گرفته باشد؛ اینجا فقط گپ
-    _start_parts = normalize_numbers(message.text or "").split()
+    _start_parts = normalize_numbers(_start_text).split()
     if _start_parts and _start_parts[-1].rstrip(".….۔") == "پیوی":
         return
     from bot.pv_dice import user_busy_label, format_pv_busy_message
@@ -3978,16 +4035,16 @@ async def cmd_start_game(message: Message, bot: Bot):
     user_id = message.from_user.id
     busy = user_busy_label(user_id)
     if busy:
-        return await _reply(message, format_pv_busy_message(busy, user_id=user_id))
+        return await _say(message, format_pv_busy_message(busy, user_id=user_id))
     if not is_admin(chat_id, user_id) and not is_owner(chat_id, user_id):
-        return await _reply(message, "شما دسترسی مجاز را ندارید")
-    parts = normalize_numbers(message.text).split()
+        return await _say(message, "شما دسترسی مجاز را ندارید")
+    parts = normalize_numbers(_start_text).split()
     explicit_mode = None
     if parts and parts[-1].lower() in _START_MODE_WORDS:
         explicit_mode = _START_MODE_WORDS[parts[-1].lower()]
         parts = parts[:-1]
     if len(parts) < 2:
-        return await _reply(message, (
+        return await _say(message, (
             "❌ فرمت صحیح:\n"
             "• شروع [تعداد] → بازی رایگان\n"
             "• شروع [تعداد] [مبلغ] → طبق حالت بازی گروه\n"
@@ -4004,7 +4061,7 @@ async def cmd_start_game(message: Message, bot: Bot):
     try:
         total_players = int(parts[1])
     except ValueError:
-        return await _reply(message, "❌ تعداد بازیکن باید عدد باشد!\nمثال: شروع 2")
+        return await _say(message, "❌ تعداد بازیکن باید عدد باشد!\nمثال: شروع 2")
     bet_amount = 0
     has_bet = False
     if len(parts) >= 3:
@@ -4012,18 +4069,22 @@ async def cmd_start_game(message: Message, bot: Bot):
             bet_amount = int(parts[2])
             has_bet = True
             if bet_amount < 5:
-                return await _reply(message, "❌ حداقل مبلغ شروع بازی 5 واحد است!")
+                return await _say(message, "❌ حداقل مبلغ شروع بازی 5 واحد است!")
         except ValueError:
-            return await _reply(message, (
+            return await _say(message, (
                 "❌ مبلغ بازی باید عدد باشد!\n"
                 "مثال: شروع 2 50  |  شروع 2 50 فیکس  |  شروع 2 50 اضافه"
             ))
+    from bot.game_min_bet import check_group_start
+    _min_denial = await check_group_start(chat_id, bet_amount, has_bet)
+    if _min_denial:
+        return await _say(message, _min_denial)
     if total_players < 2:
-        return await _reply(message, "❌ حداقل تعداد بازیکن‌ها 2 نفر است!")
+        return await _say(message, "❌ حداقل تعداد بازیکن‌ها 2 نفر است!")
     if total_players > 10:
-        return await _reply(message, "❌ حداکثر تعداد بازیکن‌ها 10 نفر است!")
+        return await _say(message, "❌ حداکثر تعداد بازیکن‌ها 10 نفر است!")
     if has_active_game(chat_id):
-        return await _reply(message, (
+        return await _say(message, (
             "⚠️ یک بازی فعال وجود دارد!\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
             "📍 لطفاً صبر کنید تا بازی فعلی تمام شود.\n\n"
@@ -4039,14 +4100,17 @@ async def cmd_start_game(message: Message, bot: Bot):
         chat_id, total_players,
         bet_amount=bet_amount, fee_percent=fee_percent,
         has_bet=has_bet, bet_mode=bet_mode if has_bet else BET_MODE_FIXED,
-        starter_admin_id=starter_id,
+        starter_admin_id=starter_id, kind=kind,
     )
+    if game:
+        from bot import game_notes as _game_notes
+        _game_notes.track(chat_id, game)
     if not game:
         from bot.dice_game import _pv_blocks_group_play
         pv_block = _pv_blocks_group_play(user_id)
         if pv_block:
-            return await _reply(message, pv_block)
-        return await _reply(message, (
+            return await _say(message, pv_block)
+        return await _say(message, (
             "⚠️ یک بازی فعال وجود دارد!\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
             "📍 لطفاً صبر کنید تا بازی فعلی تمام شود.\n\n"
@@ -4103,7 +4167,7 @@ async def cmd_start_game(message: Message, bot: Bot):
             f"📌 جایگاه‌های خالی: {total_players}\n\n"
             f"❌ لغو بازی: کلمه «لغو»"
         )
-    return await _reply(message, msg)
+    return await _say(message, msg)
 
 
 @router.message(F.text == "پایان")
@@ -4116,9 +4180,12 @@ async def cmd_end_game(message: Message, bot: Bot):
         return await _reply(message, "❌ هیچ بازی فعالی وجود ندارد.")
     game = get_game(chat_id)
     players = game.get("players", [])
+    from bot import game_notes as _game_notes
     if not players:
+        _game_notes.untrack(chat_id)
         finish_game_cleanup(chat_id)
         return await _reply(message, "❌ هیچ بازیکنی ثبت‌نام نکرده بود. بازی لغو شد.")
+    await _game_notes.note_cancelled(chat_id, game)
     finish_game_cleanup(chat_id)
     return await _reply(message, "✅ بازی با موفقیت پایان یافت.")
 
@@ -4147,6 +4214,8 @@ async def cmd_cancel_game(message: Message, bot: Bot):
     players_count = len(game.get("players", [])) if game else 0
     status = game.get("status", "unknown") if game else "unknown"
     status_text = {"waiting": "در حال ثبت‌نام", "playing": "در حال انجام"}.get(status, "فعال")
+    from bot import game_notes as _game_notes
+    await _game_notes.note_cancelled(chat_id, game)
     finish_game_cleanup(chat_id)
     return await _reply(message, (
         f"✅ بازی با موفقیت لغو شد!\n\n"
@@ -4327,7 +4396,21 @@ async def cmd_dice(message: Message, bot: Bot):
 
     # اگه منتظر انتخاب راند هستیم و این عدده
     if chat_id in WAITING_ROUNDS and text.isdigit():
-        await handle_round_selection(chat_id, user_id, text, bot, message.message_id)
+        from bot import game_kinds as _gk
+        await handle_round_selection(
+            chat_id, user_id, text, _gk.KindBot.wrap(bot, _gk.kind_of_game(get_game(chat_id))),
+            message.message_id,
+        )
+        return
+
+    # مسابقه‌ی پنالتی/دارت/… فعال است → «تاس N» همان پرتابِ آن بازی است
+    from bot import game_kinds as _gk
+    _active_kind = _gk.kind_of_game(get_game(chat_id))
+    if _active_kind != _gk.DICE:
+        from bot.game_kinds_group import kind_throw
+        _m = re.fullmatch(r"تاس\s*([0-9۰-۹٠-٩]*)", text)
+        _n = int(normalize_numbers(_m.group(1))) if _m and _m.group(1) else 1
+        await kind_throw(message, bot, _active_kind, _n)
         return
 
     # تاس خاموش → فقط وقتی بازی/چالش race فعال نیست بلاک شود
@@ -4336,6 +4419,11 @@ async def cmd_dice(message: Message, bot: Bot):
         game and game.get("status") in ("waiting", "playing")
     )
     if not dice_game_active:
+        # مسابقه‌ای نیست (شاید همین حالا به‌خاطر پایان مهلت بسته شد): به بازیکنانش یک بار بگو چه شد
+        from bot.dice_game import take_expired_game_notice
+        closed_text = take_expired_game_notice(chat_id, message.from_user.id)
+        if closed_text:
+            return await _reply(message, closed_text)
         group_cmds = get_group_commands(chat_id)
         if "تاس" not in group_cmds:
             from bot.challenges import has_active_race_challenge
@@ -4345,6 +4433,13 @@ async def cmd_dice(message: Message, bot: Bot):
                 from bot.helpers import quiet_extra_on
                 if quiet_extra_on(chat_id):
                     return
+                # حداکثر یک اعلان در دقیقه برای هر گروه (۱۰۰ نفر «تاس» = یک جواب) — پورت روبیکا
+                try:
+                    from django.core.cache import cache as _dj_cache
+                    if not await sync_to_async(_dj_cache.add)(f"tg_dice_off_notice:{chat_id}", 1, 60):
+                        return
+                except Exception:
+                    pass
                 return await _reply(message, "این قابلیت توسط ادمین گروه غیرفعال شده است.")
 
     theme_id = get_group_theme(chat_id)
@@ -4382,6 +4477,18 @@ async def handle_native_dice(message: Message, bot: Bot):
 
     if chat_id in cache.OFF_GROUP:
         return
+    # ایموجیِ فورواردشده عددِ قبلی را با خودش می‌آورد — در مسابقه‌ی پولی تقلب است
+    if getattr(message, "forward_origin", None) or getattr(message, "forward_date", None):
+        return
+
+    # مسابقه‌ی پنالتی/دارت/… : همان ایموجیِ بازی (⚽🏀🎯🎳🎰) پرتابِ مسابقه است
+    from bot import game_kinds as _gk
+    _active_kind = _gk.kind_of_game(get_game(chat_id))
+    if _active_kind != _gk.DICE:
+        if emoji == _gk.get(_active_kind).tg_emoji and not getattr(message, "forward_origin", None):
+            from bot.game_kinds_group import kind_native_throw
+            await kind_native_throw(message, bot, _active_kind, int(value))
+        return
 
     # وقتی ایموجی تلگرام خاموشه، استیکرهای متحرک کاربر (غیر از بازی فعال) نادیده گرفته می‌شن
     if emoji == "🎲":
@@ -4411,7 +4518,8 @@ async def handle_native_dice(message: Message, bot: Bot):
         if game and game.get("status") == "playing":
             claimed, remaining, err = claim_roll_slots(chat_id, user_id, 1)
             if not claimed:
-                await bot.send_message(chat_id, err, reply_to_message_id=message.message_id)
+                from bot.dice_game import _game_notice
+                await _game_notice(bot, chat_id, user_id, err, message.message_id)
                 return
             await _handle_game_roll_silent(
                 chat_id, user_id, 1, value, message.message_id, bot, slots_claimed=True,
@@ -4456,7 +4564,11 @@ async def cmd_round_selection(message: Message, bot: Bot):
     user_id = message.from_user.id
     if chat_id not in WAITING_ROUNDS:
         return
-    await handle_round_selection(chat_id, user_id, message.text, bot, message.message_id)
+    from bot import game_kinds as _gk
+    await handle_round_selection(
+        chat_id, user_id, message.text, _gk.KindBot.wrap(bot, _gk.kind_of_game(get_game(chat_id))),
+        message.message_id,
+    )
 
 
 # ─── خوشامدگویی ──────────────────────────────────────────────────────────────

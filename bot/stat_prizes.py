@@ -85,9 +85,14 @@ def format_prizes_status(cfg: dict) -> str:
 
 
 def compute_daily_prize_winners(records) -> dict[str, Any]:
+    from bot.game_kinds import session_counts_for_rewards
+
     games_count: dict = {}
     max_bet: dict = {}
     for rec in records:
+        # تساوی / کسی که پرتاب نکرد («~nr») → برای جایزه حساب نمی‌شود (پورت روبیکا)
+        if not session_counts_for_rewards(getattr(rec, "game_session", "")):
+            continue
         uid = getattr(rec, "telegram_user_id", None)
         if uid is None:
             uid = getattr(rec, "user_id", None)
@@ -235,7 +240,8 @@ async def pay_and_annotate_week_leaders(
         r["prize"] = amount
         uid = r.get("user_id")
         if amount > 0 and uid is not None:
-            desc = f"جایزه لیگ هفتگی · رتبه {rank} #idemp:week:{season_id}:{rank}:{uid}"
+            kind = "فصلی" if str(season_id).startswith("c") else "هفتگی"
+            desc = f"جایزه لیگ {kind} · رتبه {rank} #idemp:week:{season_id}:{rank}:{uid}"
             status = await pay_prize_credit(int(chat_id), int(uid), amount, desc[:200])
             r["prize_paid"] = status in ("paid", "already")
         else:
