@@ -540,7 +540,7 @@ def format_ties_status() -> str:
 
 
 # ─── روشن/خاموشِ سراسریِ «مسابقه»ی هر بازی (فقط سازنده) ─────────────────────
-# پیش‌فرض: همه خاموش به‌جز تاس. فقط جلوی «مسابقه» را می‌گیرد؛ دستورِ تکیِ سرگرمی
+# پیش‌فرض: همه روشن (تصمیم مالک ۲۰۲۶-۱۲-۲۱)؛ سازنده می‌تواند هر کدام را خاموش کند. فقط جلوی «مسابقه» را می‌گیرد؛ دستورِ تکیِ سرگرمی
 # («دارت») ربطی ندارد و با ادمین‌های گپ است.
 GAMES_ENABLED_CACHE_KEY = "TG_GAME_KINDS_ENABLED"
 ALWAYS_ON = frozenset({DICE})
@@ -557,7 +557,7 @@ def enabled_map() -> dict:
 
 def is_enabled(kind_key: str | None) -> bool:
     k = kind_key if kind_key in KINDS else DICE
-    return k in ALWAYS_ON or bool(_ENABLED_RAM.get(k, False))
+    return k in ALWAYS_ON or bool(_ENABLED_RAM.get(k, True))
 
 
 def off_message(kind_key: str | None) -> str:
@@ -627,7 +627,7 @@ def format_enabled_status() -> str:
         if key in ALWAYS_ON:
             state = "🟢 روشن (همیشه)"
         else:
-            state = "🟢 روشن" if flags.get(key, False) else "🔴 خاموش"
+            state = "🟢 روشن" if flags.get(key, True) else "🔴 خاموش"
         lines.append(f"{k.emoji} {k.title} — {state}")
     lines += ["", "تغییر (فقط سازنده): <code>شروع دارت روشن</code> یا <code>شروع دارت خاموش</code>",
               "شروع مسابقه: <code>دارت 2 100</code> · پرتاب: <code>دارت</code> یا <code>دارت 5</code>",
