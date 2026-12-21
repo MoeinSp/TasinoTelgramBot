@@ -267,6 +267,50 @@ async def run_polling():
         await bot.session.close()
 
 
+def _resolve_webhook_ip(webhook_url: str) -> str | None:
+    """IPv4ِ دامنه‌ی وب‌هوک از DNSِ خودِ سرور (برای وقتی DNSِ تلگرام دامنه را پیدا نمی‌کند)."""
+    import socket
+    from urllib.parse import urlparse
+    host = urlparse(webhook_url).hostname
+    if not host:
+        return None
+    try:
+        return socket.getaddrinfo(host, 443, socket.AF_INET)[0][4][0]
+    except Exception:
+        return None
+
+
+async def _set_webhook_resilient(bot, dp, webhook_url: str) -> None:
+    """
+    ثبتِ وب‌هوک بدون اینکه خطای تلگرام ربات را از کار بیندازد.
+    ۲۰۲۶-۱۲-۲۱: تلگرام دامنه‌ی .ir را resolve نمی‌کرد («Failed to resolve host») و ربات در
+    حلقه‌ی ری‌استارت افتاد. حالا: WEBHOOK_IP (یا IPِ resolve‌شده‌ی محلی) با ip_address فرستاده
+    می‌شود تا تلگرام به DNS نیاز نداشته باشد؛ اگر باز هم خطا داد، فقط لاگ و سرور بالا می‌ماند
+    (وب‌هوکِ قبلیِ ثبت‌شده همچنان کار می‌کند).
+    """
+    kwargs = dict(
+        url=webhook_url,
+        secret_token=WEBHOOK_SECRET or None,
+        allowed_updates=dp.resolve_used_update_types(),
+        drop_pending_updates=True,
+    )
+    ip = (os.getenv("WEBHOOK_IP") or "").strip() or None
+    for attempt in range(3):
+        try:
+            await bot.set_webhook(**kwargs, **({"ip_address": ip} if ip else {}))
+            if ip:
+                logger.info("وب‌هوک با ip_address=%s ثبت شد", ip)
+            return
+        except Exception as e:
+            logger.warning("set_webhook ناموفق (تلاش %d): %s", attempt + 1, e)
+            if not ip and "resolve" in str(e).lower():
+                ip = _resolve_webhook_ip(webhook_url)
+                if ip:
+                    continue
+            await asyncio.sleep(3)
+    logger.error("ثبت وب‌هوک نشد؛ سرور وب‌هوک با تنظیمِ فعلیِ تلگرام بالا می‌ماند.")
+
+
 async def run_webhook():
     if not WEBHOOK_HOST:
         raise RuntimeError("WEBHOOK_HOST تنظیم نشده.")
@@ -275,12 +319,7 @@ async def run_webhook():
     webhook_url = f"{WEBHOOK_HOST.rstrip('/')}{WEBHOOK_PATH}"
     logger.info("حالت: Webhook → %s", webhook_url)
 
-    await bot.set_webhook(
-        url=webhook_url,
-        secret_token=WEBHOOK_SECRET or None,
-        allowed_updates=dp.resolve_used_update_types(),
-        drop_pending_updates=True,
-    )
+    await _set_webhook_resilient(bot, dp, webhook_url)
 
     app = web.Application()
     handler = SimpleRequestHandler(
