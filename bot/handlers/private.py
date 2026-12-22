@@ -1,6 +1,7 @@
 """
 هندلرهای پیوی ربات تاسینو
 """
+import html as _html
 from aiogram import Router, F, Bot
 from aiogram.filters import CommandStart, Command
 from aiogram.types import (
@@ -2783,7 +2784,7 @@ async def _setup_channel(bot: Bot, channel_id: int) -> tuple[bool, str]:
     return True, (
         "✅ <b>کانال اجباری تنظیم شد</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"📣 <b>{chat.title}</b>\n"
+        f"📣 <b>{_html.escape(str(chat.title))}</b>\n"
         f"🔗 {uname}\n"
         "\n"
         "🟢 جوین اجباری فعال شد.\n"
@@ -2848,7 +2849,7 @@ async def cmd_set_forced_channel_by_link(message: Message, bot: Bot):
         await db_save_forced_join_channel(
             target.channel_id, target.title, target.link.rsplit("/", 1)[-1], target.link, True,
         )
-        await message.answer(f"✅ جوین اجباری سازنده تنظیم شد:\n<b>{target.title}</b>\n{target.link}", parse_mode="HTML")
+        await message.answer(f"✅ جوین اجباری سازنده تنظیم شد:\n<b>{_html.escape(str(target.title))}</b>\n{target.link}", parse_mode="HTML")
     except Exception as exc:
         await message.answer(f"❌ تنظیم نشد: {exc}")
 

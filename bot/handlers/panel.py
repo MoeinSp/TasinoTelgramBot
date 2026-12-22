@@ -1,6 +1,7 @@
 """
 هندلر پنل — ناوبری و اجرای دستورات
 """
+import html as _html
 import logging
 
 from asgiref.sync import sync_to_async
@@ -303,7 +304,7 @@ async def cb_group_forced_join(call: CallbackQuery, bot: Bot):
                 pass
         else:
             await call.answer("عضویت تأیید شد ✅")
-            await send_temporary(call.message, f"✅ عضویت {call.from_user.full_name} در همه لینک‌ها تأیید شد.")
+            await send_temporary(call.message, f"✅ عضویت {_html.escape(call.from_user.full_name)} در همه لینک‌ها تأیید شد.")
             try:
                 await call.message.delete()
             except Exception:

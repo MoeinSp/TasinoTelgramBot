@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import html as _html
 import time
 from dataclasses import dataclass
 
@@ -126,8 +127,8 @@ def keyboard(group_id: int, missing: list[JoinTarget]) -> InlineKeyboardMarkup:
 
 
 def required_text(name: str, missing: list[JoinTarget]) -> str:
-    names = "، ".join(f"<b>{t.title}</b>" for t in missing)
-    return f"🔒 {name} عزیز، ابتدا در {names} عضو شوید و سپس «بررسی عضویت» را بزنید."
+    names = "، ".join(f"<b>{_html.escape(str(t.title))}</b>" for t in missing)
+    return f"🔒 {_html.escape(str(name))} عزیز، ابتدا در {names} عضو شوید و سپس «بررسی عضویت» را بزنید."
 
 
 async def delete_later(message: Message, seconds: int = 10):
@@ -156,10 +157,10 @@ async def enforce_group_join(message: Message, bot: Bot) -> bool:
     current = {t.channel_id for t in missing}
     joined_now = old - current
     if joined_now:
-        joined_names = [t.title for t in targets if t.channel_id in joined_now]
-        remaining = [t.title for t in missing]
+        joined_names = [_html.escape(str(t.title)) for t in targets if t.channel_id in joined_now]
+        remaining = [_html.escape(str(t.title)) for t in missing]
         suffix = f" هنوز باقی مانده: {', '.join(remaining)}" if remaining else " همهٔ عضویت‌ها تکمیل شد ✅"
-        await send_temporary(message, f"✅ {user.full_name} در {', '.join(joined_names)} عضو شد؛{suffix}")
+        await send_temporary(message, f"✅ {_html.escape(user.full_name)} در {', '.join(joined_names)} عضو شد؛{suffix}")
     _LAST_MISSING[key] = current
     if not missing:
         _LAST_PROMPT.pop(key, None)
