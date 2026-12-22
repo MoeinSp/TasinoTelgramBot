@@ -72,6 +72,15 @@ def help_games_kb() -> InlineKeyboardMarkup:
     ])
 
 
+def help_rewards_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_h("4.6.1", "• فعالیت، کوئیز و لول"), _h("4.6.2", "• روزانه و ماموریت")],
+        [_h("4.6.3", "• پت جنگی"), _h("4.6.4", "• گردونه")],
+        [_h("4.6.5", "• تاس ضریبی")],
+        [_back("4")],
+    ])
+
+
 def help_finance_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [_h("8.1", "• موجودی"), _h("8.2", "• شماره کارت")],
@@ -103,11 +112,15 @@ def help_page_kb(code: str) -> InlineKeyboardMarkup:
         return help_games_kb()
     if code == "8":
         return help_finance_kb()
+    if code == "4.6":
+        return help_rewards_kb()
     if code == "6":
         return help_learn_kb()
     # صفحات جزئی → بازگشت به دسته والد
     parent = "0"
-    if code.startswith("1."):
+    if code.startswith("4.6."):
+        parent = "4.6"
+    elif code.startswith("1."):
         parent = "1"
     elif code.startswith("2."):
         parent = "2"

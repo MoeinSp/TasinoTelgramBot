@@ -194,12 +194,34 @@ def game_panel_text(s: dict) -> str:
     ])
 
 
+def _rewards_go() -> B:
+    from bot.button_emoji import btn
+    return btn("جوایز و سرگرمی", "rw_panel", callback_data="p:rewards")
+
+
+REWARDS_HELP_PAGES = (
+    ("4.6.1", "💬 فعالیت، کوئیز و لول"), ("4.6.2", "🎁 روزانه و ماموریت"),
+    ("4.6.3", "🐾 پت جنگی"), ("4.6.4", "🎡 گردونه"), ("4.6.5", "🎲 تاس ضریبی"),
+)
+
+
+def rewards_help_kb() -> InlineKeyboardMarkup:
+    items = [_go(label, code) for code, label in REWARDS_HELP_PAGES]
+    rows = [items[i:i + 2] for i in range(0, len(items), 2)]
+    rows.append([_rewards_go()])
+    return _nav(*rows, parent="game")
+
+
+def rewards_help_sub_kb() -> InlineKeyboardMarkup:
+    return _nav([_rewards_go()], parent="4.6")
+
+
 def game_panel_kb(s: dict) -> InlineKeyboardMarkup:
     rows = [
         [_toggle("سخنگو", "speaker", s["speaker"]), _toggle("ایموجی تلگرام", "tg_emoji", s["tg_emoji"])],
         [_toggle("تاس متوالی", "dice_option", s["dice_option"])],
         [_go("بازی‌ها", "games"), _go("سرگرمی", "fun")],
-        [_go("آمار", "stats")],
+        [_go("آمار", "stats"), _rewards_go()],
         [_cmd("تم تاس", "dice_theme")],
     ]
     if s.get("can_see_fee", True):
@@ -377,7 +399,9 @@ _STATIC_KB = {
     "2.7": manage_panel_kb, "3": manage_panel_kb,
     "4.1": panel_stats, "4.2": lambda: games_panel_kb(set()), "4.3": panel_stats,
     "4.4": lambda: game_panel_kb({}), "4.5": lambda: games_panel_kb(set()),
-    "4.6": lambda: game_panel_kb({}),
+    "4.6": rewards_help_kb,
+    "4.6.1": rewards_help_sub_kb, "4.6.2": rewards_help_sub_kb, "4.6.3": rewards_help_sub_kb,
+    "4.6.4": rewards_help_sub_kb, "4.6.5": rewards_help_sub_kb,
     "5": manage_panel_kb, "6.1": lambda: game_panel_kb({}),
     "6.2": lambda: games_panel_kb(set()), "6.3": lambda: settings_panel_kb({}),
     "7": lambda: settings_panel_kb({}),

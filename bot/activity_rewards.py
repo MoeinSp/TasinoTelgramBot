@@ -23,10 +23,12 @@ import random
 import time
 from datetime import datetime, timezone
 
+from aiogram.types import InlineKeyboardMarkup
 from asgiref.sync import sync_to_async
 
 from bot import quiz_bank
 from bot import rewards_common as rc
+from bot.button_emoji import btn
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,8 @@ QUIZ_ANSWER_SECONDS = 300
 QUIZ_START_HOUR, QUIZ_END_HOUR = 10, 24     # آخرین کوئیز در ساعت ۲۳
 QUIZ_MAX_PER_HOUR = 4
 QUIZ_LATE_LIMIT = 240          # نوبتی که بیش از ۴ دقیقه دیر شده (مثلاً ری‌استارت) نمی‌رود
+QUIZ_HINT_AFTER = QUIZ_ANSWER_SECONDS // 2   # تلگرام: نصفِ وقت بی‌جواب → راهنما روی همان پیام
+QUIZ_REVEAL_SECONDS = 60       # تلگرام: بعد از پایانِ وقت، جوابِ درست این‌قدر روی پیام می‌ماند
 USER_STATE_TTL = 6 * 3600
 
 LIMITS = {
@@ -125,19 +129,27 @@ def _load_enabled_sync() -> tuple[dict, dict, list]:
             quiz[cid] = cfg
     open_rounds = list(
         QuizRound.objects.filter(status="open", expires_at__gt=djtz.now())
-        .values("id", "telegram_chat_id", "answers", "prize", "expires_at")
+        .values("id", "telegram_chat_id", "answers", "prize", "expires_at", "message_id", "question")
     )
     return activity, quiz, open_rounds
 
 
-def _quiz_entry(rid: int, answers: str, prize: int, expires_ts: float) -> dict:
+def _quiz_entry(rid: int, answers: str, prize: int, expires_ts: float,
+                mid=None, question: str = "") -> dict:
     accepted = [a for a in (answers or "").split("|") if a.strip()]
+    try:
+        mid = int(mid) if mid else None
+    except (TypeError, ValueError):
+        mid = None
     return {
         "id": int(rid),
         "answers": {normalize_answer(a) for a in accepted},
         "answer": accepted[0] if accepted else "",
         "prize": int(prize or 0),
         "expires": float(expires_ts),
+        "mid": mid,                 # پیامِ کوئیز (برای ادیتِ برنده/راهنما/جواب)
+        "question": question or "",
+        "hinted": False,
     }
 
 
@@ -154,7 +166,8 @@ async def refresh(force: bool = False) -> None:
     for r in open_rounds:
         cid = int(r["telegram_chat_id"])
         if cid not in _ACTIVE_QUIZ:
-            _ACTIVE_QUIZ[cid] = _quiz_entry(r["id"], r["answers"], r["prize"], r["expires_at"].timestamp())
+            _ACTIVE_QUIZ[cid] = _quiz_entry(r["id"], r["answers"], r["prize"], r["expires_at"].timestamp(),
+                                            r.get("message_id"), r.get("question") or "")
     cutoff = time.time() - USER_STATE_TTL
     for key in [k for k, st in _USER.items() if st[0] < cutoff]:
         _USER.pop(key, None)
@@ -320,7 +333,7 @@ def _set_round_message_sync(rid: int, message_id) -> None:
 def _due_deletions_sync(now_ts: float, limit: int = 50) -> tuple[list, bool]:
     """کوئیزهایی که وقتشان تمام شده و پیامشان هنوز پاک نشده. خروجی (ردیف‌ها، باز هم مانده؟)."""
     from account.models import QuizRound
-    now_dt = datetime.fromtimestamp(now_ts, timezone.utc)
+    now_dt = datetime.fromtimestamp(now_ts - QUIZ_REVEAL_SECONDS, timezone.utc)
     rows = list(QuizRound.objects.filter(message_id__gt="", expires_at__lte=now_dt)
                 .values_list("id", "telegram_chat_id", "message_id")[:limit])
     if rows:
@@ -342,12 +355,47 @@ def _claim_and_pay_sync(rid: int, cid: int, uid: int, prize: int) -> dict | None
         return credit_sync(cid, uid, prize, kind="quiz") or {"paid": 0, "level_up": False, "level": 1}
 
 
-def quiz_text(question: str, prize: int) -> str:
-    return (
+def quiz_text(question: str, prize: int, hint: str = "") -> str:
+    text = (
         "🧠 <b>کوئیز!</b>\n"
         f"اولین کسی که جوابِ درست بده <b>{rc.fmt(prize)} سکه</b> جایزه می‌گیره 🎁\n\n"
         f"❓ {rc.esc(question)}\n\n"
-        f"⏳ {QUIZ_ANSWER_SECONDS // 60} دقیقه وقت دارید؛ فقط جواب رو در گروه بنویسید."
+    )
+    if hint:
+        text += f"💡 راهنما: {hint}\n"
+        text += "⏳ وقت رو به پایانه؛ جواب رو در گروه بنویسید."
+    else:
+        text += f"⏳ {QUIZ_ANSWER_SECONDS // 60} دقیقه وقت دارید؛ فقط جواب رو در گروه بنویسید."
+    return text
+
+
+def quiz_hint(answer: str) -> str:
+    """راهنمای کوتاه: عدد → تعدادِ رقم؛ کلمه → حرفِ اول + تعدادِ حروف (بی‌فاصله)."""
+    a = (answer or "").strip()
+    if not a:
+        return ""
+    digits = a.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")).lstrip("-")
+    if digits.isdigit():
+        return f"جواب یک عددِ {len(digits)} رقمی است"
+    letters = len(a.replace(" ", "").replace("\u200c", ""))
+    return f"با «{rc.esc(a[0])}» شروع می‌شه · {letters} حرف"
+
+
+def quiz_solved_text(question: str, answer: str, winner_tag: str, seconds: int, prize: int) -> str:
+    return (
+        "✅ <b>کوئیز حل شد!</b>\n\n"
+        f"❓ {rc.esc(question)}\n"
+        f"✔️ جواب: «{rc.esc(answer)}»\n"
+        f"🏆 برنده: {winner_tag} · در {max(1, int(seconds))} ثانیه\n"
+        f"🎁 جایزه: {rc.fmt(prize)} سکه"
+    )
+
+
+def quiz_expired_text(question: str, answer: str) -> str:
+    return (
+        "⌛ <b>وقتِ کوئیز تمام شد</b> — کسی جواب نداد.\n\n"
+        f"❓ {rc.esc(question)}\n"
+        f"✔️ جوابِ درست: «{rc.esc(answer)}»"
     )
 
 
@@ -357,10 +405,12 @@ async def send_quiz(bot, cid: int, day: str, slot: int, prize: int) -> bool:
     rid = await sync_to_async(_create_round_sync)(cid, day, slot, question, answers, prize, expires)
     if not rid:
         return False
-    _ACTIVE_QUIZ[cid] = _quiz_entry(rid, "|".join(answers), prize, expires)
+    _ACTIVE_QUIZ[cid] = _quiz_entry(rid, "|".join(answers), prize, expires, None, question)
     msg = await rc.send(bot, cid, quiz_text(question, prize))
     mid = getattr(msg, "message_id", None)
     if mid:
+        if _ACTIVE_QUIZ.get(cid, {}).get("id") == rid:
+            _ACTIVE_QUIZ[cid]["mid"] = int(mid)
         await sync_to_async(_set_round_message_sync)(rid, mid)
         _UNDELETED[0] = True
     return True
@@ -374,6 +424,10 @@ async def _claim_quiz(bot, cid: int, uid: int, message_id, q: dict) -> None:
         if _ACTIVE_QUIZ.get(cid, {}).get("id") == q["id"]:
             _ACTIVE_QUIZ.pop(cid, None)
         tag = await rc.mention(bot, cid, uid)
+        if q.get("mid") and q.get("question"):
+            took = time.time() - (q["expires"] - QUIZ_ANSWER_SECONDS)
+            await rc.edit(bot, cid, q["mid"],
+                          quiz_solved_text(q["question"], q["answer"], tag, took, res.get("paid", 0)))
         text = (
             f"✅ آفرین {tag}! جوابِ درست: «{rc.esc(q['answer'])}»\n"
             f"🎁 {rc.fmt(res.get('paid', 0))} سکه به موجودی‌ات اضافه شد."
@@ -417,9 +471,18 @@ async def quiz_tick(bot, now: float | None = None) -> int:
         if q["expires"] <= now and cid not in _CLAIMING:
             _ACTIVE_QUIZ.pop(cid, None)
             try:
-                await sync_to_async(_expire_sync)(q["id"])     # بی‌پیام؛ خودِ کوئیز پاک می‌شود
+                expired = await sync_to_async(_expire_sync)(q["id"])
+                # پیامِ تازه نمی‌رود؛ همان کوئیز جواب را نشان می‌دهد و QUIZ_REVEAL_SECONDS بعد پاک می‌شود
+                if expired and q.get("mid") and q.get("question"):
+                    await rc.edit(bot, cid, q["mid"], quiz_expired_text(q["question"], q["answer"]))
             except Exception:
                 logger.exception("quiz expire failed chat=%s", cid)
+        elif (not q.get("hinted") and q.get("mid") and q.get("question") and cid not in _CLAIMING
+              and now >= q["expires"] - QUIZ_ANSWER_SECONDS + QUIZ_HINT_AFTER):
+            q["hinted"] = True
+            hint = quiz_hint(q["answer"])
+            if hint:
+                await rc.edit(bot, cid, q["mid"], quiz_text(q["question"], q["prize"], hint))
     await _delete_finished_quizzes(bot, now)
 
     groups = _ENABLED["quiz"]
@@ -528,10 +591,121 @@ def _profile_sync(cid: int, uid: int) -> dict:
     return p or {"earned_total": 0, "level": 1, "day_key": "", "day_activity": 0, "quiz_wins": 0}
 
 
-def _top_sync(cid: int, n: int = 10) -> list:
+TOP_PAGE_SIZE = 10
+TOP_MAX_PAGES = 10
+
+
+def _top_sync(cid: int, n: int = TOP_PAGE_SIZE, offset: int = 0) -> list:
     from account.models import ActivityProfile
     return list(ActivityProfile.objects.filter(telegram_chat_id=cid, earned_total__gt=0)
-                .order_by("-earned_total", "id").values("telegram_user_id", "earned_total", "level")[:n])
+                .order_by("-earned_total", "id")
+                .values("telegram_user_id", "earned_total", "level")[offset:offset + n])
+
+
+def _rank_sync(cid: int, uid: int) -> tuple[int, int]:
+    """(رتبه‌ی کاربر یا 0، تعدادِ کلِ صاحبانِ سکه‌ی جایزه در گروه)."""
+    from django.db.models import Q
+    from account.models import ActivityProfile
+    qs = ActivityProfile.objects.filter(telegram_chat_id=cid, earned_total__gt=0)
+    total = qs.count()
+    me = qs.filter(telegram_user_id=uid).values("id", "earned_total").first()
+    if not me:
+        return 0, total
+    ahead = qs.filter(Q(earned_total__gt=me["earned_total"])
+                      | Q(earned_total=me["earned_total"], id__lt=me["id"])).count()
+    return ahead + 1, total
+
+
+def level_me_kb(uid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [btn("برترین‌ها", "rw_lvl_top", callback_data=f"lv:{uid}:top:0")],
+    ])
+
+
+def level_top_kb(uid: int, page: int, has_next: bool) -> InlineKeyboardMarkup:
+    nav = []
+    if page > 0:
+        nav.append(btn("قبلی", "rw_prev", callback_data=f"lv:{uid}:top:{page - 1}"))
+    if has_next:
+        nav.append(btn("بعدی", "rw_next", callback_data=f"lv:{uid}:top:{page + 1}"))
+    rows = [nav] if nav else []
+    rows.append([btn("لول من", "rw_lvl_me", callback_data=f"lv:{uid}:me:0")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def level_card_text(bot, cid: int, target: int, viewer: int) -> str:
+    db = sync_to_async
+    p = await db(_profile_sync)(cid, target)
+    rank, total = await db(_rank_sync)(cid, target)
+    lvl, earned = int(p["level"] or 1), int(p["earned_total"] or 0)
+    nxt = next_level_need(lvl)
+    today = int(p["day_activity"] or 0) if p.get("day_key") == day_key() else 0
+    lines = []
+    if target != viewer:
+        lines.append(f"👤 {await rc.mention(bot, cid, target)}")
+    lines += [
+        f"🏷 سطح {lvl}: «{level_title(lvl)}»",
+        f"💰 کلِ سکه‌ی جایزه: {rc.fmt(earned)}",
+    ]
+    if nxt:
+        lines.append(f"{rc.progress_bar(earned, LEVELS[lvl - 1][0], nxt)} تا سطحِ بعد: "
+                     f"{rc.fmt(max(0, nxt - earned))} سکه")
+    else:
+        lines.append("🌟 بالاترین سطح!")
+    if rank:
+        lines.append(f"📍 رتبه در گروه: {rank} از {total}")
+    lines += [f"💬 سکه فعالیتِ امروز: {rc.fmt(today)}", f"🧠 کوئیزهای برده: {int(p['quiz_wins'] or 0)}"]
+    return "\n".join(lines)
+
+
+async def level_top_payload(bot, cid: int, viewer: int, page: int) -> tuple[str, InlineKeyboardMarkup]:
+    db = sync_to_async
+    page = max(0, min(int(page), TOP_MAX_PAGES - 1))
+    rows = await db(_top_sync)(cid, TOP_PAGE_SIZE + 1, page * TOP_PAGE_SIZE)
+    has_next = len(rows) > TOP_PAGE_SIZE and page + 1 < TOP_MAX_PAGES
+    rows = rows[:TOP_PAGE_SIZE]
+    if not rows:
+        return "هنوز کسی سکه‌ی جایزه نگرفته است.", level_top_kb(viewer, 0, False)
+    tags = await rc.mentions(bot, cid, [r["telegram_user_id"] for r in rows])
+    medals = ["🥇", "🥈", "🥉"]
+    lines = []
+    for i, r in enumerate(rows):
+        pos = page * TOP_PAGE_SIZE + i
+        mark = medals[pos] if pos < 3 else f"{pos + 1}."
+        lines.append(f"{mark} {tags.get(int(r['telegram_user_id']), 'کاربر')} — "
+                     f"سطح {r['level']} ({rc.fmt(r['earned_total'])} سکه)")
+    head = "🏆 <b>برترین‌های لولِ این گروه</b>"
+    if page:
+        head += f" · صفحه {page + 1}"
+    rank, total = await db(_rank_sync)(cid, viewer)
+    foot = f"\n\n📍 رتبه‌ی شما: {rank} از {total}" if rank else ""
+    return head + "\n\n" + "\n".join(lines) + foot, level_top_kb(viewer, page, has_next)
+
+
+async def handle_callback(cb) -> None:
+    """lv:<uid>:<me|top>:<page> — فقط کسی که دستور را زده؛ همان پیام ادیت می‌شود."""
+    parts = (cb.data or "").split(":")
+    msg = cb.message
+    if len(parts) != 4 or msg is None or not parts[1].isdigit() or not parts[3].isdigit():
+        await cb.answer()
+        return
+    owner, action, page = int(parts[1]), parts[2], int(parts[3])
+    uid = int(cb.from_user.id)
+    if uid != owner:
+        await cb.answer("این دکمه مالِ شما نیست؛ خودتان «لول من» را بنویسید.")
+        return
+    cid = int(msg.chat.id)
+    row = await sync_to_async(_settings_sync)(cid)
+    if not (row.get("activity_coins_enabled") or row.get("quiz_enabled")):
+        await cb.answer("⛔️ سیستم لول در این گروه خاموش است.", show_alert=True)
+        return
+    bot = cb.bot
+    if action == "me":
+        await rc.edit(bot, cid, msg.message_id, await level_card_text(bot, cid, uid, uid), level_me_kb(uid))
+    elif action == "top":
+        text, kb = await level_top_payload(bot, cid, uid, page)
+        await rc.edit(bot, cid, msg.message_id, text, kb)
+    await cb.answer()
 
 
 def _apply_memo(cid: int, row: dict) -> None:
@@ -602,6 +776,16 @@ async def handle(message) -> bool:
                 await daily_rewards.refresh(force=True)
             except Exception:
                 logger.exception("master switch cache refresh failed chat=%s", cid)
+        # تلگرام: همان پیام پنلِ دکمه‌ای است (روشن/خاموش و عددها با یک ضربه، درجا ادیت)
+        try:
+            from bot import rewards_panel
+            ptext, kb = await rewards_panel.render(cid)
+            head = {True: "✅ همه‌ی سیستمِ جوایز روشن شد!\n\n",
+                    False: "⛔️ همه‌ی سیستمِ جوایز خاموش شد.\n\n", None: ""}[on]
+            await rc.reply(message, head + ptext, kb)
+            return True
+        except Exception:
+            logger.exception("rewards panel render failed chat=%s", cid)
         return await reply(master_status_text(row, on))
 
     if t in _LEVEL_ME or t in _LEVEL_TOP:
@@ -611,33 +795,13 @@ async def handle(message) -> bool:
 
     if t in _LEVEL_ME:
         target = rc.reply_target(message) or uid
-        p = await db(_profile_sync)(cid, target)
-        lvl, earned = int(p["level"] or 1), int(p["earned_total"] or 0)
-        nxt = next_level_need(lvl)
-        today = int(p["day_activity"] or 0) if p.get("day_key") == day_key() else 0
-        lines = []
-        if target != uid:
-            lines.append(f"👤 {await rc.mention(bot, cid, target)}")
-        lines += [
-            f"🏷 سطح {lvl}: «{level_title(lvl)}»",
-            f"💰 کلِ سکه‌ی جایزه: {rc.fmt(earned)}",
-        ]
-        if nxt:
-            lines.append(f"{rc.progress_bar(earned, LEVELS[lvl - 1][0], nxt)} تا سطحِ بعد: "
-                         f"{rc.fmt(max(0, nxt - earned))} سکه")
-        lines += [f"💬 سکه فعالیتِ امروز: {rc.fmt(today)}", f"🧠 کوئیزهای برده: {int(p['quiz_wins'] or 0)}"]
-        return await reply("\n".join(lines))
+        await rc.reply(message, await level_card_text(bot, cid, target, uid), level_me_kb(uid))
+        return True
 
     if t in _LEVEL_TOP:
-        top = await db(_top_sync)(cid)
-        if not top:
-            return await reply("هنوز کسی سکه‌ی جایزه نگرفته است.")
-        tags = await rc.mentions(bot, cid, [r["telegram_user_id"] for r in top])
-        medals = ["🥇", "🥈", "🥉"]
-        rows = [f"{medals[i] if i < 3 else f'{i + 1}.'} {tags.get(int(r['telegram_user_id']), 'کاربر')} — "
-                f"سطح {r['level']} ({rc.fmt(r['earned_total'])} سکه)"
-                for i, r in enumerate(top)]
-        return await reply("🏆 <b>برترین‌های لولِ این گروه</b>\n\n" + "\n".join(rows))
+        text, kb = await level_top_payload(bot, cid, uid, 0)
+        await rc.reply(message, text, kb)
+        return True
 
     # ── تنظیمات (سکه فعالیت / کوئیز) ──
     is_activity = t.startswith("سکه فعالیت")

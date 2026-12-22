@@ -235,6 +235,7 @@ _CALLBACKS = {
     "rl": roulette.handle_callback,
     "mp": multiplier_dice.handle_callback,
     "gmv": group_move.handle_callback,
+    "lv": activity_rewards.handle_callback,
 }
 
 

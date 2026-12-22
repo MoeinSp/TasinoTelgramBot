@@ -202,6 +202,9 @@ async def _render_live_panel(code: str, chat_id: int, user_id: int | None = None
         if not snap.get("is_owner"):
             return "❌ فقط مالک گروه به این بخش دسترسی دارد.", panel_main(is_owner=False)
         return owner_panel_text(snap), owner_panel_kb(snap)
+    if code == "rewards":
+        from bot import rewards_panel
+        return await rewards_panel.render(chat_id)
     if code == "group_join":
         from bot.group_forced_join import get_group_target
         cfg = await get_group_target(chat_id)
@@ -268,7 +271,7 @@ async def cb_panel(call: CallbackQuery):
             gname = await _gname(chat_id)
         text = panel_home_text(group_name=gname, role=role)
         kb = panel_main(pv=is_pv, is_owner=snap["is_owner"])
-    elif is_live_page(code) or code == "group_join":
+    elif is_live_page(code) or code in ("group_join", "rewards"):
         text, kb = await _render_live_panel(code, chat_id, user_id)
         if text is None:
             await call.answer("❌ بخش یافت نشد", show_alert=True)
@@ -412,6 +415,20 @@ async def cb_cmd(call: CallbackQuery, bot: Bot):
 
     if not chat_id or not _can_manage_panel(call, chat_id):
         await call.answer("❌ فقط ادمین‌ها", show_alert=True)
+        return
+
+    # پنل «جوایز و سرگرمی» (rewards_panel): روشن/خاموش و کم/زیادِ عددها، درجا ادیت
+    from bot import rewards_panel
+    if rewards_panel.is_action(action):
+        changed, toast = await rewards_panel.apply_action(action, chat_id, user_id)
+        if changed:
+            text, kb = await _render_live_panel("rewards", chat_id, user_id)
+            kb = _with_pv_nav(kb, is_pv)
+            try:
+                await call.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+            except Exception as e:
+                _log.error("rewards panel refresh: %s", e)
+        await call.answer(toast, show_alert=not changed and toast.startswith("🔐"))
         return
 
     # toggle قفل تکی
