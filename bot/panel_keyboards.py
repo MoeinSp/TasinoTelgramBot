@@ -199,6 +199,20 @@ def _rewards_go() -> B:
     return btn("جوایز و سرگرمی", "rw_panel", callback_data="p:rewards")
 
 
+def _match_go() -> B:
+    from bot.button_emoji import btn
+    return btn("قوانین مسابقه", "mt_panel", callback_data="p:match")
+
+
+def _game_help_kb() -> InlineKeyboardMarkup:
+    """صفحه‌های متنیِ بازی وضعیتِ زنده ندارند؛ دکمه به پنلِ زنده می‌برد."""
+    return _nav([_go("پنل بازی و سرگرمی", "game")], [_match_go()], parent="0")
+
+
+def _settings_help_kb() -> InlineKeyboardMarkup:
+    return _nav([_go("پنل تنظیمات گروه", "settings")], parent="0")
+
+
 REWARDS_HELP_PAGES = (
     ("4.6.1", "💬 فعالیت، کوئیز و لول"), ("4.6.2", "🎁 روزانه و ماموریت"),
     ("4.6.3", "🐾 پت جنگی"), ("4.6.4", "🎡 گردونه"), ("4.6.5", "🎲 تاس ضریبی"),
@@ -222,6 +236,7 @@ def game_panel_kb(s: dict) -> InlineKeyboardMarkup:
         [_toggle("تاس متوالی", "dice_option", s["dice_option"])],
         [_go("بازی‌ها", "games"), _go("سرگرمی", "fun")],
         [_go("آمار", "stats"), _rewards_go()],
+        [_match_go()],
         [_cmd("تم تاس", "dice_theme")],
     ]
     if s.get("can_see_fee", True):
@@ -392,19 +407,19 @@ _STATIC_KB = {
     "ban": panel_ban, "mute": panel_mute,
     "games": lambda: games_panel_kb(set()), "stats": panel_stats,
     "fun": lambda: fun_panel_kb(set()),
-    "cat_manage": manage_panel_kb, "cat_game": lambda: game_panel_kb({}),
-    "cat_finance": lambda: finance_panel_kb({}), "cat_settings": lambda: settings_panel_kb({}),
+    "cat_manage": manage_panel_kb, "cat_game": _game_help_kb,
+    "cat_finance": lambda: finance_panel_kb({}), "cat_settings": _settings_help_kb,
     "2.1": panel_admins, "2.2": panel_admins, "2.3": panel_vip,
     "2.4": panel_ban, "2.5": panel_mute, "2.6": manage_panel_kb,
     "2.7": manage_panel_kb, "3": manage_panel_kb,
     "4.1": panel_stats, "4.2": lambda: games_panel_kb(set()), "4.3": panel_stats,
-    "4.4": lambda: game_panel_kb({}), "4.5": lambda: games_panel_kb(set()),
+    "4.4": _game_help_kb, "4.5": lambda: games_panel_kb(set()),
     "4.6": rewards_help_kb,
     "4.6.1": rewards_help_sub_kb, "4.6.2": rewards_help_sub_kb, "4.6.3": rewards_help_sub_kb,
     "4.6.4": rewards_help_sub_kb, "4.6.5": rewards_help_sub_kb,
-    "5": manage_panel_kb, "6.1": lambda: game_panel_kb({}),
-    "6.2": lambda: games_panel_kb(set()), "6.3": lambda: settings_panel_kb({}),
-    "7": lambda: settings_panel_kb({}),
+    "5": manage_panel_kb, "6.1": _game_help_kb,
+    "6.2": lambda: games_panel_kb(set()), "6.3": _settings_help_kb,
+    "7": _settings_help_kb,
     "8.1": lambda: finance_panel_kb({}), "8.2": lambda: finance_panel_kb({}),
     "8.3": lambda: finance_panel_kb({}), "8.4": lambda: finance_panel_kb({}),
     "8.5": lambda: finance_panel_kb({}), "8.6": challenges_panel_kb,

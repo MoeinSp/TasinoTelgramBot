@@ -165,7 +165,8 @@ async def apply_action(action: str, cid: int, uid: int) -> tuple[bool, str]:
         cur = await db(_values_sync)(cid)
         old = int(cur.get(field) or 0)
         new = step(old, ladder, direction)
-        if new == old:
+        # مقدارِ دستیِ بزرگ‌تر از آخرین پله (مثلاً کوئیز 100000) با «+» نباید کم شود
+        if new == old or (direction == "+" and new < old) or (direction == "-" and new > old):
             return False, "این آخرین پله است."
         row = await db(_update_sync)(cid, **{field: new})
         await _after_change(cid, row)

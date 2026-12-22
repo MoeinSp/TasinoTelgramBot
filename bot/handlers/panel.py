@@ -205,6 +205,14 @@ async def _render_live_panel(code: str, chat_id: int, user_id: int | None = None
     if code == "rewards":
         from bot import rewards_panel
         return await rewards_panel.render(chat_id)
+    if code == "match":
+        from bot import match_panel
+        return await match_panel.render(chat_id, user_id)
+    if code == "kinds":
+        from bot import match_panel
+        if not is_creator(user_id):
+            return await match_panel.render(chat_id, user_id)
+        return match_panel.render_kinds()
     if code == "group_join":
         from bot.group_forced_join import get_group_target
         cfg = await get_group_target(chat_id)
@@ -271,7 +279,7 @@ async def cb_panel(call: CallbackQuery):
             gname = await _gname(chat_id)
         text = panel_home_text(group_name=gname, role=role)
         kb = panel_main(pv=is_pv, is_owner=snap["is_owner"])
-    elif is_live_page(code) or code in ("group_join", "rewards"):
+    elif is_live_page(code) or code in ("group_join", "rewards", "match", "kinds"):
         text, kb = await _render_live_panel(code, chat_id, user_id)
         if text is None:
             await call.answer("❌ بخش یافت نشد", show_alert=True)
@@ -418,11 +426,13 @@ async def cb_cmd(call: CallbackQuery, bot: Bot):
         return
 
     # پنل «جوایز و سرگرمی» (rewards_panel): روشن/خاموش و کم/زیادِ عددها، درجا ادیت
-    from bot import rewards_panel
-    if rewards_panel.is_action(action):
-        changed, toast = await rewards_panel.apply_action(action, chat_id, user_id)
+    from bot import match_panel, rewards_panel
+    mod = next((m for m in (rewards_panel, match_panel) if m.is_action(action)), None)
+    if mod is not None:
+        changed, toast = await mod.apply_action(action, chat_id, user_id)
         if changed:
-            text, kb = await _render_live_panel("rewards", chat_id, user_id)
+            page = "rewards" if mod is rewards_panel else match_panel.page_of(action)
+            text, kb = await _render_live_panel(page, chat_id, user_id)
             kb = _with_pv_nav(kb, is_pv)
             try:
                 await call.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
